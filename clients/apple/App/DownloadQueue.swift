@@ -58,7 +58,9 @@ import UniformTypeIdentifiers
     // Re-read privacy settings: a transfer can outlive a settings change.
     let privacy = try? await session?.privacySettings()
     rememberFailures = privacy != nil && privacy?.incognito != true
-    if failures.count >= 128 { failures.removeAll() }
+    if failures.count >= 128 && failures[id] == nil, let first = failures.keys.first {
+      failures.removeValue(forKey: first)
+    }
     switch reason {
     case .Network: failures[id] = "网络连接失败"
     case .Timeout: failures[id] = "下载超时"
@@ -73,8 +75,9 @@ import UniformTypeIdentifiers
     }
     guard rememberFailures else { return }
     var history = UserDefaults.standard.dictionary(forKey:failureStore) ?? [:]
-    if history.count >= 128, let first = history.keys.first { history[first] = nil }
-    history[opaqueKey(id)] = failures[id]
+    let key = opaqueKey(id)
+    if history.count >= 128 && history[key] == nil, let first = history.keys.first { history[first] = nil }
+    history[key] = failures[id]
     UserDefaults.standard.set(history,forKey:failureStore)
   }
   private var queueChanges: AsyncStream<Void>.Continuation?
