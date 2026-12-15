@@ -54,7 +54,10 @@ import UniformTypeIdentifiers
     await session?.currentTransfer(id)
   }
 
-  private func recordFailure(_ id: LibraryWorkID, _ reason: SourceFailure?) {
+  private func recordFailure(_ id: LibraryWorkID, _ reason: SourceFailure?) async {
+    // Re-read privacy settings: a transfer can outlive a settings change.
+    let privacy = try? await session?.privacySettings()
+    rememberFailures = privacy != nil && privacy?.incognito != true
     if failures.count >= 128 { failures.removeAll() }
     switch reason {
     case .Network: failures[id] = "网络连接失败"
