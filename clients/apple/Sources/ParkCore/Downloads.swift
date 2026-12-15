@@ -148,7 +148,7 @@ extension ProgressSession {
   }
 
   /// Checks the local destination only; unknown remote size is not a capacity guarantee.
-  private func checkDownloadDestination(_ root: URL) throws {
+  static func checkDownloadDestination(_ root: URL) throws {
     let fm = FileManager.default
     var directory = root
     // A configured destination may not exist yet; inspect its nearest existing parent.
@@ -171,7 +171,7 @@ extension ProgressSession {
     guard settings.adultConfirmed == true else { throw SiteReadError.malformed }
     do {
       let root = try downloadDirectory(configured: settings.downloadDirectory)
-      try checkDownloadDestination(root)
+      try Self.checkDownloadDestination(root)
     } catch {
       throw SourceFailure.Storage
     }
@@ -186,7 +186,7 @@ extension ProgressSession {
     let settings = try await preferences(DownloadPreferences.self)
     guard settings.adultConfirmed == true else { throw SiteReadError.malformed }
     let root = try downloadDirectory(configured: settings.downloadDirectory)
-    try checkDownloadDestination(root)
+    try Self.checkDownloadDestination(root)
     let book = DownloadBook(
       source: work.source, work: work.workId, title: work.title, media: work.media,
       domain: work.contentDomain ?? "", cover: detail.cover,
