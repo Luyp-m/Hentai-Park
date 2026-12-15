@@ -64,7 +64,8 @@ import UniformTypeIdentifiers
     case .Configuration: failures[id] = "站点设置无效"
     case .ConfirmationRequired: failures[id] = "需要确认访问"
     case .Parse: failures[id] = "站点返回了无效结果"
-    case .Unavailable, .Unsupported: failures[id] = "下载资源不可用"
+    case .Unavailable: failures[id] = "下载资源不可用"
+    case .Unsupported: failures[id] = "不支持离线保存"
     default: failures[id] = "下载失败"
     }
     guard rememberFailures else { return }
@@ -168,9 +169,13 @@ import UniformTypeIdentifiers
   func recoverRecord(_ work: LibraryWork, remove: Bool, fallback: ProgressSession) async throws {
     let library = session ?? fallback
     defer { revision += 1 }
-    if remove { try await library.removeInvalidDownloadRecord(work) }
+    if remove {
+      try await library.removeInvalidDownloadRecord(work)
+      forget(work.libraryID)
+    }
     else {
       try await library.retryDownloadRecord(work)
+      forget(work.libraryID)
       refresh()
     }
   }
