@@ -265,6 +265,14 @@ fn write_queue_status(tx: &rusqlite::Transaction<'_>, uid: &str, t: &mut Value, 
 }
 
 /// 在同一事务中重新核实每项状态，陈旧窗口不能重新启动已完成的下载。
+fn batch_eligible(item: &Value, resume: bool) -> bool {
+    item["deletingChapters"].is_null() && match item["status"].as_i64() {
+        Some(0 | 1) => !resume,
+        Some(2 | 4) => resume,
+        _ => false,
+    }
+}
+
 pub fn change_queue_batch(db: &mut Connection, targets: &[(String, String)], resume: bool) -> Result<Vec<(String, String)>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut changed = Vec::new();
@@ -275,12 +283,7 @@ pub fn change_queue_batch(db: &mut Connection, targets: &[(String, String)], res
             Err(Error::Unavailable) => continue,
             Err(other) => return Err(other),
         };
-        let eligible = match item["status"].as_i64() {
-            Some(0 | 1) => !resume,
-            Some(2 | 4) => resume,
-            _ => false,
-        };
-        if eligible && item["deletingChapters"].is_null() {
+        if batch_eligible(&item, resume) {
             write_queue_status(&tx, &uid, &mut item, resume)?;
             changed.push((source.clone(), work.clone()));
         }
@@ -367,4 +370,27 @@ pub fn finish_chapter(
     )?;
     tx.commit()?;
     Ok(finished)
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::batch_eligible;
+    use serde_json::json;
+
+    #[test]
+    fn batch_actions_respect_persisted_state() {
+        for status in 0..=5 {
+            let item = json!({"status": status});
+            assert_eq!(batch_eligible(&item, true), matches!(status, 2 | 4));
+            assert_eq!(batch_eligible(&item, false), matches!(status, 0 | 1));
+        }
+    }
+
+    #[test]
+    fn deletion_and_missing_status_block_actions() {
+        for resume in [false, true] {
+            assert!(!batch_eligible(&json!({"status": 2, "deletingChapters": ["a"]}), resume));
+            assert!(!batch_eligible(&json!({}), resume));
+        }
+    }
 }
