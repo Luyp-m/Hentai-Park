@@ -55,8 +55,11 @@ import UniformTypeIdentifiers
   }
 
   private func recordFailure(_ id: LibraryWorkID, _ reason: SourceFailure?) async {
+    if case .Cancelled? = reason { return }
+    guard !Task.isCancelled else { return }
     // Re-read privacy settings: a transfer can outlive a settings change.
     let privacy = try? await session?.privacySettings()
+    guard !Task.isCancelled else { return }
     rememberFailures = privacy != nil && privacy?.incognito != true
     if failures.count >= 128 && failures[id] == nil, let first = failures.keys.first {
       failures.removeValue(forKey: first)
@@ -177,6 +180,7 @@ import UniformTypeIdentifiers
     try await (session ?? fallback).removeDownload(work)
     retryOnce.remove(work.libraryID)
     forget(work.libraryID)
+    refresh()
   }
 
   func recoverRecord(_ work: LibraryWork, remove: Bool, fallback: ProgressSession) async throws {
@@ -184,10 +188,13 @@ import UniformTypeIdentifiers
     defer { revision += 1 }
     if remove {
       try await library.removeInvalidDownloadRecord(work)
+      retryOnce.remove(work.libraryID)
       forget(work.libraryID)
+      refresh()
     }
     else {
       try await library.retryDownloadRecord(work)
+      retryOnce.remove(work.libraryID)
       forget(work.libraryID)
       refresh()
     }
@@ -195,7 +202,7 @@ import UniformTypeIdentifiers
 
   func removeRead(fallback: ProgressSession) async throws -> UInt64 {
     let count = try await (session ?? fallback).deleteReadDownloads()
-    if count > 0 { revision += 1 }
+    if count > 0 { revision += 1; refresh() }
     return count
   }
 
