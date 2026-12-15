@@ -384,6 +384,8 @@ extension ProgressSession {
               return .finished(id, done)
             } catch where Task.isCancelled { throw CancellationError() }
             catch {
+              if error is CancellationError { return .finished(id, false) }
+              if case .Cancelled? = error as? SourceFailure { return .finished(id, false) }
               await reportFailure(id, error as? SourceFailure)
               return .finished(id, nil)
             }
