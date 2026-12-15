@@ -523,7 +523,7 @@ impl SourceService {
             }
             Ok(complete)
         })();
-        if result.is_err() && !request.cancelled.is_cancelled() {
+        if result.is_err() && !matches!(&result, Err(SourceFailure::Cancelled)) && !request.cancelled.is_cancelled() {
             let mut db = store.lock().map_err(storage)?;
             if !queue::record_failure(&mut db, &source, &work, selection).map_err(|_| SourceFailure::Storage)? {
                 // 书库已接受其他窗口的选择，由调度器领取最新任务。
