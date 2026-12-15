@@ -215,6 +215,12 @@ pub async fn game_file(
     direct_file(transport, session, line, dir, "file", cancel, true, None, progress).await
 }
 
+fn invalid_file_prefix(prefix: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(prefix);
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    text.starts_with('<') || text.starts_with('{') || text.starts_with("#EXTM3U")
+}
+
 fn invalid_file_mime(value: &str) -> bool {
     let mime = value.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
     mime.starts_with("text/") || mime == "application/json"
@@ -376,9 +382,10 @@ async fn direct_file(
     drop(output);
     let mut prefix = Vec::new();
     io(io(fs::File::open(&path))?.take(64).read_to_end(&mut prefix))?;
-    let text = String::from_utf8_lossy(&prefix);
-    let text = text.trim_start();
-    if text.starts_with('<') || text.starts_with('{') || text.starts_with("#EXTM3U") {
+    if invalid_file_prefix(&prefix) {
+        // A document response is not a valid resumable binary representation.
+        io(fs::remove_file(&info))?;
+        io(fs::remove_file(&path))?;
         return Err(Error::Unavailable);
     }
     Ok(path)
@@ -634,5 +641,19 @@ mod response_tests {
         for mime in ["video/mp4", "audio/mpeg", "application/octet-stream", ""] {
             assert!(!invalid_file_mime(mime), "{mime}");
         }
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::invalid_file_prefix;
+
+    #[test]
+    fn detects_document_prefixes() {
+        assert!(invalid_file_prefix(b"  <html>"));
+        assert!(invalid_file_prefix(b"{\"error\":true}"));
+        assert!(invalid_file_prefix(b"#EXTM3U"));
+        assert!(invalid_file_prefix("\u{feff}<html>".as_bytes()));
+        assert!(!invalid_file_prefix(b"\x00\x00\x00\x18ftypmp42"));
     }
 }
