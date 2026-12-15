@@ -19,6 +19,7 @@ import SwiftUI
   @State private var message: String?
   @State private var retry = 0
   @State private var saving = false
+  @State private var destinationStatus: String?
 
   init(session: ProgressSession, library: SourceLibrary, detail: SiteWork, work: LibraryWork,
        tr: @escaping (String) -> String, initialSelection: Set<String> = []) {
@@ -69,6 +70,7 @@ import SwiftUI
           }))
         }
       }
+      if let destinationStatus { Text(tr(destinationStatus)).font(.caption).foregroundStyle(.secondary) }
       if let message { Text(tr(message)) }
       HStack {
         Button(tr("取消")) { dismiss() }
@@ -85,6 +87,15 @@ import SwiftUI
       }
     }
     .padding().disabled(saving).interactiveDismissDisabled(saving).parkSheet(compact: work.chapters.count == 1)
+    .task {
+      do {
+        try await session.preflightDownloadDestination()
+        try Task.checkCancellation()
+        destinationStatus = "本地存储基本检查通过，所需空间待确认"
+      } catch {
+        if !Task.isCancelled { destinationStatus = "本地存储检查未通过，请检查下载目录和空间" }
+      }
+    }
     .task(id:preflight) {
       guard let i=preflight, let grant, options.indices.contains(i) else { return }
       message=nil
