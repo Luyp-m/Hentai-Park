@@ -397,7 +397,7 @@ extension ProgressSession {
         limits = latest
       }
       guard !ready.isEmpty else {
-        if !pending.isEmpty { throw SiteReadError.malformed }
+        // Tasks deferred or failed in this pass are reconsidered on a later refresh.
         return
       }
       // 先轮询一次所有作品，让另一站点可以利用空闲的站点额度。
@@ -415,8 +415,10 @@ extension ProgressSession {
               return .finished(id, done)
             } catch where Task.isCancelled { throw CancellationError() }
             catch {
-              if error is CancellationError { return .finished(id, false) }
-              if case .Cancelled? = error as? SourceFailure { return .finished(id, false) }
+              // A cancelled transfer must not spin indefinitely in this scheduling pass.
+              // A subsequent queue refresh may admit it again if still queued.
+              if error is CancellationError { return .finished(id, nil) }
+              if case .Cancelled? = error as? SourceFailure { return .finished(id, nil) }
               await reportFailure(id, error as? SourceFailure)
               return .finished(id, nil)
             }
