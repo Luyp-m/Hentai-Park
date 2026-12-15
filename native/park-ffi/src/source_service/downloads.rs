@@ -124,6 +124,7 @@ pub(super) fn checked(value: Value) -> Result<Value> {
     } else {
         Err(match value["error"]["code"].as_str() {
             Some("NETWORK") => SourceFailure::Network,
+            Some("TIMEOUT") => SourceFailure::Timeout,
             Some("LOGIN_REQUIRED") => SourceFailure::LoginRequired,
             Some("CONFIG") => SourceFailure::Configuration,
             Some("UNSUPPORTED") => SourceFailure::Unsupported,
@@ -148,6 +149,19 @@ fn atomic(
         .map_err(|_| queue::Error::Unavailable)?;
     Ok(())
 }
+fn retry_chapter<T>(
+    mut transfer: impl FnMut() -> Result<T>,
+    mut wait: impl FnMut(u32) -> Result<()>,
+) -> Result<T> {
+    for ticks in [10, 30] {
+        match transfer() {
+            Err(SourceFailure::Network | SourceFailure::Timeout) => wait(ticks)?,
+            result => return result,
+        }
+    }
+    transfer()
+}
+
 struct ChapterJob<'a> {
     store: &'a ProgressStore,
     service: &'a SourceService,
@@ -482,16 +496,26 @@ impl SourceService {
                     selection,
                     request: &request,
                 };
-                let (bytes, video) = match plan.media.as_str() {
-                    "comic" => (job.comic(title, pages.clamp(1, 8) as usize)?, None),
-                    "novel" => (job.novel()?, None),
-                    "video" => {
-                        let (size, path) = job.video(&plan)?;
-                        (size, Some(path))
-                    }
-                    "bundle" => (job.bundle(&plan)?, None),
-                    _ => return Err(SourceFailure::Unsupported),
-                };
+                let (bytes, video) = retry_chapter(
+                    || match plan.media.as_str() {
+                        "comic" => Ok((job.comic(title, pages.clamp(1, 8) as usize)?, None)),
+                        "novel" => Ok((job.novel()?, None)),
+                        "video" => {
+                            let (size, path) = job.video(&plan)?;
+                            Ok((size, Some(path)))
+                        }
+                        "bundle" => Ok((job.bundle(&plan)?, None)),
+                        _ => Err(SourceFailure::Unsupported),
+                    },
+                    |delay| {
+                        for _ in 0..delay {
+                            request.check().map_err(|_| SourceFailure::Cancelled)?;
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        // Revalidate queue ownership and selection after the backoff.
+                        job.write(|_| Ok(()))
+                    },
+                )?;
                 request.check().map_err(|_| SourceFailure::Cancelled)?;
                 let mut db = store.lock().map_err(storage)?;
                 complete = queue::finish_chapter(&mut db, &source, &work, chapter, bytes, video.as_deref(), selection)

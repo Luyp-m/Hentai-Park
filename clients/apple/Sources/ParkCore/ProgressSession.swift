@@ -42,6 +42,8 @@ public struct LibraryLockState: Sendable {
 }
 
 public struct LibraryPrivacy: Decodable, Sendable {
+    public let downloadWifiOnly: Bool?
+    public let cacheLimitMb: Int?
     public let adultConfirmed: Bool?
     public let onboarded: Bool?
     public let incognito: Bool?
@@ -472,7 +474,7 @@ public actor ProgressSession {
     }
 
     public func setPreference(_ name: String, json: String) async throws {
-        guard ["language", "themeMode", "seedColor", "autoTranslateContent", "homeCategories", "domainOrder", "proxy", "appLockAfter", "subscriptionUpdateHours", "onboarded"].contains(name) else {
+        guard ["cacheLimitMb", "language", "themeMode", "seedColor", "autoTranslateContent", "homeCategories", "domainOrder", "proxy", "appLockAfter", "subscriptionUpdateHours", "onboarded"].contains(name) else {
             throw CocoaError(.coderInvalidValue)
         }
         if name == "proxy" {

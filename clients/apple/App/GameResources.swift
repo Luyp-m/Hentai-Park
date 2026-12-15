@@ -117,6 +117,7 @@ import UIKit
         list = result
       } catch { if !Task.isCancelled { failure = "加载失败" } }
     }
+    .parkEdgeBack(enabled: !busy, back)
     .onDisappear { resolving?.cancel(); resolving = nil; busy = false }
     .alert(tr("以你的账号发帖？"), isPresented: Binding(get:{consent != nil}, set:{if !$0 { consent=nil }}), presenting: consent) { choice in
       Button(tr("取消"), role:.cancel) {}
@@ -134,12 +135,12 @@ import UIKit
     let data = result.fields
     if data.confirmRequired == true {
       Text(tr("请在站点页面中完成确认后继续"))
-      if let original=data.original, let url=URL(string:original) { Link(tr("去确认"), destination:url) }
+      if let original=data.original, let url=URL(string:original) { ParkWebLink(title:tr("去确认"),url:url,site:nil,tr:tr) }
     } else {
       ForEach(Array((data.urls ?? []).enumerated()), id: \.offset) { index, value in
         VStack(alignment:.leading) {
           if data.direct != true, let url=URL(string:value) {
-            Button(tr("打开链接")) { openURL(url) { accepted in openFailed = !accepted } }
+            ParkWebLink(title:tr("打开链接"),url:url,site:nil,tr:tr)
               .accessibilityHint(Text(tr("链接 {number}").replacingOccurrences(of:"{number}", with:String(index + 1))))
               .accessibilityIdentifier("game-link-" + String(index + 1))
           }
@@ -194,6 +195,9 @@ import UIKit
   var work: String?
   var media: String?
   var status: Int32?
+  var offlineOnly = false
+  var query = ""
+  var bySize = false
   var showEmpty = false
   let tr: (String) -> String
   @EnvironmentObject private var queue: DownloadQueue
@@ -202,15 +206,20 @@ import UIKit
   @State private var failed = false
   @State private var retry = 0
   private var visible: [GameDownloadRecord] {
-    (records ?? []).filter { (source==nil || $0.item.source==source) && (work==nil || $0.item.id==work) &&
+    let matched = (records ?? []).filter { row in
+      query.isEmpty || (row.item.title ?? row.item.id).localizedCaseInsensitiveContains(query) ||
+      row.item.source.localizedCaseInsensitiveContains(query) || row.filename.localizedCaseInsensitiveContains(query)
+    }
+    let items = matched.filter { (!offlineOnly || ($0.status == "done" && !$0.missing)) && (source==nil || $0.item.source==source) && (work==nil || $0.item.id==work) &&
       (media==nil || media=="game") && (status==nil || status==$0.statusCode) }
+    return bySize ? items.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) } : items
   }
   private struct Refresh: Equatable { let revision,retry:Int; let active:Bool }
   var body: some View {
     Section {
       if records == nil && !failed { ProgressView() }
       ForEach(visible) { row in GameDownloadRow(session:session,row:row,tr:tr) }
-      if showEmpty && records != nil && visible.isEmpty && !failed { Text(tr("没有下载任务")) }
+      if showEmpty && records != nil && visible.isEmpty && !failed { ParkEmpty(title:tr(query.isEmpty ? "没有下载任务" : "没有匹配的记录"),symbol:"arrow.down.circle") }
       if failed {
         Text(tr("加载失败")); Button(tr("重试")) { retry += 1 }
       }
@@ -241,7 +250,7 @@ import UIKit
   var body: some View {
     VStack(alignment:.leading,spacing:6) {
       Text(row.item.title ?? row.item.id).font(.headline)
-      Text(row.filename).textSelection(.enabled)
+      Text(row.filename).font(.subheadline).foregroundColor(.secondary).textSelection(.enabled)
       Text(tr(row.missing ? "本地文件已被删除" : ["queued":"等待下载","running":"下载中","paused":"已暂停","failed":"下载失败","done":"下载完成"][row.status] ?? "下载失败"))
       if row.active || (row.bytes ?? 0) > 0 {
         let bytes = row.bytes ?? 0

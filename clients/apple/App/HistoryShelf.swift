@@ -2,6 +2,7 @@ import ParkCore
 import SwiftUI
 
 @MainActor struct HistoryRowMenu: ViewModifier {
+    @EnvironmentObject private var undo:HistoryUndo
     let enabled: Bool
     let work: LibraryWork
     let session: ProgressSession?
@@ -29,12 +30,12 @@ import SwiftUI
             }.disabled(busy)
             .alert(tr("移除记录"), isPresented: $removing) {
                 Button(tr("取消"), role: .cancel) {}
-                Button(tr("移除记录"), role: .destructive) { run { try await session.removeHistory([work]) } }
+                Button(tr("移除记录"), role: .destructive) { undo.stage([work],session:session) }
             } message: { Text(work.title + "\n" + tr("从继续阅读与历史中移除，章节的已读状态会保留。")) }
             .alert(tr("操作失败，请重试"), isPresented: $failed) { Button(tr("确定")) {} }
-            .sheet(isPresented: $categories) { DownloadCategorySheet(work: work, session: session, tr: tr, favoriteOnly: true) }
-            .sheet(isPresented: $authors) { HistoryAuthors(work: work,session: session,tr: tr) }
-            .sheet(isPresented: $interactions) {
+            .parkPanel(isPresented: $categories) { DownloadCategorySheet(work: work, session: session, tr: tr, favoriteOnly: true) }
+            .parkPanel(isPresented: $authors) { HistoryAuthors(work: work,session: session,tr: tr) }
+            .parkPanel(isPresented: $interactions) {
                 if let library = InstalledSources.library { HistorySiteInteractions(work: work,session: session,library: library,tr: tr) }
             }
         } else { content }
@@ -177,6 +178,7 @@ import SwiftUI
     @State private var selecting = false
     @State private var selected = Set<LibraryWorkID>()
     @State private var target: LibraryWork?
+    @EnvironmentObject private var undo:HistoryUndo
     @State private var removal = [LibraryWork]()
     @State private var confirming = false
     @State private var revision = 0
@@ -195,6 +197,7 @@ import SwiftUI
 
     private var domainWorks: [LibraryWork] {
         works.filter { work in
+            if undo.hides(work) { return false }
             switch scope {
             case .all: return true
             case .domain(let domain): return self.domain(work) == domain
@@ -235,6 +238,7 @@ import SwiftUI
                     if selecting { clearSelection() } else { dismiss() }
                 }) {
                     if selecting {
+                        Button(tr("全选")) { selected = Set(self.visible.map(\.libraryID)) }
                         Button(tr("取消选择"), action: clearSelection)
                         Button(tr("删除"), role: .destructive) { propose(scoped.filter { selected.contains($0.libraryID) }) }
                             .disabled(selected.isEmpty)
@@ -274,13 +278,13 @@ import SwiftUI
                     .onChange(of: query) { _ in clearSelection() }
                 if failed { Button(tr("操作失败，请重试")) { revision += 1 } }
                 if loading { ProgressView() }
-                else if visible.isEmpty { Text(tr("没有匹配的记录")).foregroundColor(.secondary); Spacer() }
+                else if visible.isEmpty { ParkEmpty(title:tr("没有匹配的记录"),symbol:"clock"); Spacer() }
                 else if grid {
                     ScrollView {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), alignment: .leading)], alignment: .leading, spacing: 14) {
                             ForEach(visible, id: \.libraryID) { work in row(work) }
                         }
-                    }
+                    }.parkDismissKeyboard()
                 } else {
                     historyList(visible)
                 }
@@ -312,16 +316,13 @@ import SwiftUI
             } catch { if !Task.isCancelled { failed = true } }
             if !Task.isCancelled { loading = false }
         }
-        .alert(tr(selecting ? "删除选中的历史记录？" : "清空历史记录？"), isPresented: $confirming) {
+        .alert(tr(selecting || removal.count == 1 ? "删除选中的历史记录？" : "清空历史记录？"), isPresented: $confirming) {
             Button(tr("取消"), role: .cancel) { removal.removeAll() }
             Button(tr("删除"), role: .destructive) {
                 let snapshot = removal
-                busy = true
-                Task {
-                    defer { busy = false; removal.removeAll() }
-                    do { try await session.removeHistory(snapshot); clearSelection() }
-                    catch { failed = true }
-                }
+                removal.removeAll()
+                undo.stage(snapshot,session:session)
+                clearSelection()
             }
         } message: {
             Text(tr("从继续阅读与历史中移除，章节的已读状态会保留。") + "\n" + String(removal.count))
@@ -339,18 +340,26 @@ import SwiftUI
                     ForEach(days[day] ?? [], id: \.libraryID) { work in row(work) }
                 }
             }
-        }.parkList().parkDismissKeyboard()
+        }.parkList().parkDismissKeyboard().refreshable { revision += 1 }
     }
 
     private func row(_ work: LibraryWork) -> some View {
         Button {
             if selecting { mark(work) } else { target = work }
         } label: {
-            HStack {
+            HStack(spacing:12) {
+                if !selecting {
+                    Image(systemName:ParkStyle.symbol(work.media)).font(.title3)
+                        .frame(width:42,height:48).foregroundColor(.accentColor)
+                        .background(Color.accentColor.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
+                }
                 if selecting { Image(systemName: selected.contains(work.libraryID) ? "checkmark.circle.fill" : "circle") }
                 VStack(alignment: .leading) {
                     Text(work.title).font(.headline).foregroundColor(.primary)
                     Text(work.source).font(.caption.weight(.medium)).foregroundColor(.secondary)
+                    if let chapter = work.chapters.first(where:{ $0.id == work.historyChapter }), !chapter.title.isEmpty, chapter.title != work.title {
+                        Text(chapter.title).lineLimit(1).font(.subheadline).foregroundColor(.secondary)
+                    }
                     if let ms = work.historyMs {
                         Text(Date(timeIntervalSince1970: Double(ms) / 1000), format: .dateTime.month().day().hour().minute())
                             .font(.caption).foregroundColor(.secondary)
@@ -362,6 +371,70 @@ import SwiftUI
         .buttonStyle(.plain)
         .accessibilityLabel(Text(work.title))
         .accessibilityAddTraits(selected.contains(work.libraryID) ? [.isSelected] : [])
-        .contextMenu { Button(tr("批量选择")) { mark(work) } }
+        .contextMenu {
+            Button(tr("批量选择")) { mark(work) }
+            if !selecting { Button(tr("删除"),role:.destructive) { propose([work]) } }
+        }
+        .swipeActions(edge:.trailing,allowsFullSwipe:false) {
+            if !selecting {
+                Button(role:.destructive) { propose([work]) } label: { Label(tr("删除"),systemImage:"trash") }
+                Button { mark(work) } label: { Label(tr("批量选择"),systemImage:"checkmark.circle") }.tint(.indigo)
+            }
+        }
+    }
+}
+
+@MainActor final class HistoryUndo:ObservableObject {
+    @Published private var rows=[LibraryWorkID:LibraryWork]()
+    @Published var failed=false
+    private var session:ProgressSession?
+    private var timer:Task<Void,Never>?
+    var count:Int { rows.count }
+    func hides(_ work:LibraryWork)->Bool {
+        guard let old=rows[work.libraryID] else { return false }
+        return old.historyMs==work.historyMs
+    }
+    func stage(_ works:[LibraryWork],session:ProgressSession) {
+        guard !works.isEmpty else { return }
+        timer?.cancel()
+        self.session=session
+        var next=rows
+        for work in works { next[work.libraryID]=work }
+        rows=next
+        timer=Task { [weak self] in
+            do { try await Task.sleep(nanoseconds:6_000_000_000) } catch { return }
+            self?.commit()
+        }
+    }
+    func restore() {
+        timer?.cancel(); timer=nil
+        rows=[:]; session=nil
+    }
+    func commit() {
+        guard let session,!rows.isEmpty else { return }
+        let snapshot=Array(rows.values)
+        restore()
+        Task {
+            do { try await session.removeHistory(snapshot) }
+            catch { failed=true }
+        }
+    }
+}
+
+@MainActor struct HistoryUndoBar:View {
+    let tr:(String)->String
+    @EnvironmentObject private var undo:HistoryUndo
+    var body:some View {
+        if undo.count>0 || undo.failed {
+            HStack {
+                if undo.failed {
+                    Button(tr("操作失败，请重试")) { undo.failed=false }
+                } else {
+                    Label(tr("移除记录")+" · \(undo.count)",systemImage:"clock")
+                    Spacer()
+                    Button(tr("撤销")) { undo.restore() }.buttonStyle(.borderedProminent)
+                }
+            }.padding(.horizontal).padding(.vertical,6).background(.regularMaterial)
+        }
     }
 }

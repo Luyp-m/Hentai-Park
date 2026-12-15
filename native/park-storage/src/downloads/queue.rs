@@ -140,6 +140,31 @@ pub fn video_pending(db: &Connection, source: &str, work: &str, selection: &Valu
     Ok(queued(&row) && row["media"] == "video" && row["videoSelection"] == *selection)
 }
 
+/// Keep offline access until replacement succeeds. Never infer corruption from network errors.
+pub fn queue_repairs(db: &mut Connection, source: &str, work: &str, ids: &[String]) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let uid = format!("{source}:{work}");
+    let (dir, mut row) = task(&tx, &uid, source, work)?;
+    if row["status"] != 3 || !row["deletingChapters"].is_null()
+        || !matches!(row["media"].as_str(), Some("comic" | "novel" | "video"))
+        || ids.is_empty()
+    {
+        return Err(Error::Invalid);
+    }
+    owned_directory(&tx, source, work, &dir)?;
+    let chapters = row["chapters"].as_array().ok_or(Error::Invalid)?;
+    let done = row["completed"].as_array().ok_or(Error::Invalid)?;
+    if ids.len() > chapters.len() || ids.iter().any(|id| {
+        id.is_empty() || !done.iter().any(|v| v.as_str() == Some(id.as_str()))
+            || !chapters.iter().any(|v| v["id"].as_str() == Some(id.as_str()))
+    }) {
+        return Err(Error::Invalid);
+    }
+    row["repairChapters"] = serde_json::json!(ids);
+    write_queue_status(&tx, &uid, &mut row, true)?;
+    Ok(tx.commit()?)
+}
+
 pub fn plan(db: &Connection, source: &str, work: &str) -> Result<DownloadPlan> {
     let uid = format!("{source}:{work}");
     let (dir, task) = task(db, &uid, source, work)?;
@@ -152,7 +177,8 @@ pub fn plan(db: &Connection, source: &str, work: &str) -> Result<DownloadPlan> {
         .as_array()
         .ok_or(Error::Invalid)?
         .iter()
-        .filter(|chapter| !completed.is_some_and(|list| list.contains(&chapter["id"])))
+        .filter(|chapter| !completed.is_some_and(|list| list.contains(&chapter["id"]))
+            || task["repairChapters"].as_array().is_some_and(|list| list.contains(&chapter["id"])))
         .map(|c| {
             Ok((
                 c["id"].as_str().ok_or(Error::Invalid)?.to_owned(),
@@ -316,10 +342,17 @@ pub fn finish_chapter(
         completed.push(serde_json::json!(chapter));
         t["bytes"] = Value::from(t["bytes"].as_u64().unwrap_or(0).saturating_add(bytes));
     }
+    let repairing = if let Some(ids) = t["repairChapters"].as_array_mut() {
+        ids.retain(|id| id != chapter);
+        !ids.is_empty()
+    } else { false };
+    if !repairing {
+        t.as_object_mut().ok_or(Error::Invalid)?.remove("repairChapters");
+    }
     let count = t["completed"].as_array().ok_or(Error::Invalid)?.len();
     let all = t["chapters"].as_array().ok_or(Error::Invalid)?;
     let total = all.len();
-    let finished = all
+    let finished = !repairing && all
         .iter()
         .all(|c| t["completed"].as_array().unwrap().contains(&c["id"]));
     if finished {

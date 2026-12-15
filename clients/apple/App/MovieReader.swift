@@ -15,6 +15,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
   @Published private(set) var web: WebPlayback?
   @Published private(set) var webPaused = true
   @Published private(set) var failed = false
+  private(set) var routeFailure = false
   @Published private(set) var saveFailed = false
   @Published private(set) var options: [VideoLine] = []
   @Published private(set) var selectedLine: Int?
@@ -45,6 +46,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     let generation = identity
     self.incognito = incognito
     failed = false
+    routeFailure = false
     saveFailed = false
     var opened: ProgressSession?
     var acquired: PlaybackSession?
@@ -78,12 +80,14 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
             }
             return lines.firstIndex { $0.label == saved.label }
           } ?? lines.firstIndex(where: { $0.preferred }) ?? 0
+        try Task.checkCancellation()
+        guard generation == identity else { throw CancellationError() }
+        options = lines
+        selectedLine = index
         route = try await session.stream(choices, index: Int32(index))
         acquired = route
         try Task.checkCancellation()
         guard identity == generation else { throw CancellationError() }
-        options = lines
-        selectedLine = index
       } else {
         route = try await session.offlineVideo(key)
       }
@@ -149,7 +153,17 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
       if identity == generation { cancelPreparation() }
       acquired?.revoke()
       await opened?.close()
-      if identity == generation && !Task.isCancelled { failed = true }
+      if identity == generation && !Task.isCancelled {
+        switch error {
+        case SourceFailure.Network, SourceFailure.Timeout: routeFailure = true
+        default:
+          let ns = error as NSError
+          routeFailure = ns.domain == NSURLErrorDomain &&
+            [NSURLErrorTimedOut, NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost,
+             NSURLErrorCannotFindHost].contains(ns.code)
+        }
+        failed = true
+      }
     }
   }
 
@@ -226,6 +240,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
 
   func tick() {
     if player?.currentItem?.status == .failed {
+      routeFailure = true
       interrupt()
       failed = true
     } else {
@@ -289,6 +304,7 @@ struct MovieReader: View {
   var immersive = false
   var episodes: [OfflineChapter] = []
   var selectEpisode: ((ChapterKey) -> Void)? = nil
+  var queueEnd:(()->Void)? = nil
   #if os(iOS)
   @StateObject private var picture = CinemaPicture()
   #endif
@@ -297,6 +313,9 @@ struct MovieReader: View {
   @StateObject private var playback = MoviePlayback()
   @State private var retry = 0
   @State private var line: MoviePlayback.Line?
+  @AppStorage("park.movie.advance") private var advance = false
+  @AppStorage("park.movie.failover") private var failover = true
+  @State private var attempted = Set<Int>()
   @State private var changing = false
   @State private var webReady = false
   @State private var webFailed = false
@@ -327,6 +346,7 @@ struct MovieReader: View {
   @ViewBuilder private var lines: some View {
     if playback.options.count > 1, let selected = playback.selectedLine {
       Menu(playback.options[selected].label) {
+        Toggle(tr("自动切换播放线路"), isOn: $failover)
         ForEach(playback.options.indices, id: \.self) { index in
           Button(playback.options[index].label) {
             guard selected != index, !changing else { return }
@@ -336,6 +356,7 @@ struct MovieReader: View {
             Task {
               defer { changing = false }
               if await playback.checkpoint()?.value != false {
+                attempted.removeAll()
                 line = choice
                 retry += 1
               }
@@ -353,6 +374,7 @@ struct MovieReader: View {
         if index + 1 < episodes.count { Button(tr("下一集")) { switchEpisode(episodes[index + 1].id) } }
       }
       Menu(tr("播放列表")) {
+        Toggle(tr("自动连播"),isOn:$advance)
         ForEach(episodes, id: \.id) { item in
           Button { switchEpisode(item.id) } label: {
             if item.id == key.chapterId { Label(item.title, systemImage: "checkmark") }
@@ -363,6 +385,21 @@ struct MovieReader: View {
     }
   }
 
+  @State private var sleepDeadline: Date?
+  private var timerMenu: some View {
+    Menu {
+      if let sleepDeadline {
+        Text(sleepDeadline, style: .time)
+        Button(tr("取消")) { self.sleepDeadline = nil }
+      }
+      ForEach([15,30,60], id: \.self) { minutes in
+        Button(DateComponentsFormatter.localizedString(from:DateComponents(minute:minutes),unitsStyle:.full) ?? String(minutes)) {
+          sleepDeadline = Date().addingTimeInterval(Double(minutes * 60))
+        }
+      }
+    } label: { Label(tr("定时暂停"), systemImage: sleepDeadline == nil ? "moon" : "moon.fill") }
+  }
+
   private var standard: some View {
     VStack {
       HStack {
@@ -371,6 +408,7 @@ struct MovieReader: View {
         }
         Text(title).font(.headline).lineLimit(2)
         Spacer()
+        timerMenu.labelStyle(.iconOnly)
         lines
         if playback.web != nil && episodes.count > 1 {
           Menu(tr("播放列表")) { episodeMenu }
@@ -380,7 +418,13 @@ struct MovieReader: View {
         Spacer()
         Image(systemName: "play.slash").font(.largeTitle).foregroundColor(.secondary)
         Text(tr("媒体播放失败")).font(.headline)
-        Button(tr("重试")) { retry += 1 }.buttonStyle(.borderedProminent)
+        if let selected = playback.selectedLine, playback.options.indices.contains(selected) {
+          Text(playback.options[selected].label).font(.subheadline).foregroundColor(.secondary)
+        }
+        Button(tr("重试")) { attempted.removeAll(); retry += 1 }.buttonStyle(.borderedProminent)
+        #if os(iOS)
+        if library != nil { ResourceWebSearch(keyword:title,incognito:incognito,tr:tr) }
+        #endif
         Spacer()
       } else if let web = playback.web {
         IsolatedSitePage(
@@ -423,7 +467,7 @@ struct MovieReader: View {
         if let session = playback.session, !captions.isEmpty {
           Menu(tr("字幕")) {
             ForEach(captions) { node in Button(node.name) { caption = node } }
-          }.sheet(item: $caption) { node in
+          }.parkPanel(item: $caption) { node in
             VoiceCaptionPage(session: session, library: library, key: bundle ?? key, node: node, tr: tr,
               dismiss: { caption = nil }, seek: { milliseconds in
                 player.seek(to: CMTime(value: milliseconds, timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -441,11 +485,12 @@ struct MovieReader: View {
     ZStack {
       #if os(iOS)
       if immersive, !playback.failed, let player = playback.player {
-        CinemaStage(player: player, picture: picture, title: title, tr: tr,
+        CinemaStage(player: player, picture: picture, title: title, source:incognito ? nil : key.source, tr: tr,
           temporarySpeed: playback.temporarySpeed, hold: playback.holdSpeed,
           exit: leave, canExit: showBack, saveFailed: playback.saveFailed,
           retrySave: { playback.checkpoint() }) {
             episodeMenu
+            timerMenu
             lines
         }.id(ObjectIdentifier(player))
       } else { standard }
@@ -462,6 +507,34 @@ struct MovieReader: View {
         do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
         playback.tick()
       }
+      guard !Task.isCancelled, playback.failed, playback.routeFailure, failover, !changing,
+            phase == .active, !obscured, !transitioned, let selected = playback.selectedLine else { return }
+      attempted.insert(selected)
+      guard attempted.count < 3, let next = playback.options.indices.first(where: { !attempted.contains($0) }) else { return }
+      let choice = MoviePlayback.Line(index: next, label: playback.options[next].label)
+      guard await playback.checkpoint()?.value != false, !Task.isCancelled, !changing,
+            phase == .active, !obscured, failover else { return }
+      line = choice
+      retry += 1
+    }
+    .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)) { event in
+      guard phase == .active, !obscured, tracks.isEmpty, bundle == nil, recording == nil,
+            let item = event.object as? AVPlayerItem, item === playback.player?.currentItem,
+            let i = episodes.firstIndex(where:{$0.id == key.chapterId}) else { return }
+      if i+1 == episodes.count {
+        if !incognito { LaterButton.finished(key) }
+        if sleepDeadline.map({ $0 > Date() }) ?? true { queueEnd?() }
+      } else if (advance || queueEnd != nil) && (sleepDeadline.map({ $0 > Date() }) ?? true) {
+        switchEpisode(episodes[i+1].id)
+      }
+    }
+    .task(id: sleepDeadline) {
+      guard let deadline = sleepDeadline else { return }
+      do { try await Task.sleep(nanoseconds: UInt64(max(0, deadline.timeIntervalSinceNow) * 1_000_000_000)) }
+      catch { return }
+      guard !Task.isCancelled, sleepDeadline == deadline else { return }
+      playback.interrupt()
+      sleepDeadline = nil
     }
     .onChange(of: playback.player) { player in
       #if os(iOS)
@@ -492,6 +565,7 @@ struct MovieReader: View {
         }
       }
     #endif
+    .parkEdgeBack(enabled:showBack && !immersive && !changing && playback.web == nil,leave)
     .onDisappear { playback.close() }
   }
   @ViewBuilder private func movieSurface(_ player: AVPlayer) -> some View {

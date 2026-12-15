@@ -8,6 +8,11 @@ func siteMessage(_ error: Error) -> String {
   switch error {
   case VisitResult.dismissed: return "已取消"
   case VisitResult.reviewed: return "请核对原站操作结果"
+  case SourceFailure.Network: return "网络连接失败"
+  case SourceFailure.Timeout: return "请求超时"
+  case SourceFailure.Configuration: return "站点设置无效"
+  case SourceFailure.ConfirmationRequired: return "需要确认访问"
+  case SourceFailure.Parse: return "站点返回了无效结果"
   case SourceFailure.LoginRequired: return "这个站点需要登录后才能浏览"
   case SourceFailure.Cancelled, is CancellationError: return "请求已取消"
   case SourceFailure.Storage: return "无法读取文件，请重试"

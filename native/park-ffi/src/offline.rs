@@ -364,10 +364,20 @@ impl ProgressStore {
         } else {
             task.status
         };
+        // Keep the old copy readable, but exclude pending repairs from transfer progress.
+        let mut completed = task.completed;
+        let mut bytes = record["bytes"].as_u64().unwrap_or(0);
+        let mut done = record["done"].as_u64().unwrap_or(0);
+        if let Some(ids) = record["repairChapters"].as_array().filter(|ids| !ids.is_empty()) {
+            let pending: std::collections::HashSet<_> = ids.iter().filter_map(|id| id.as_str()).collect();
+            completed.retain(|id| !pending.contains(id.as_str()));
+            done = completed.len() as u64;
+            bytes = 0;
+        }
         Ok(DownloadRowInfo {
-            status, chapters: task.chapters, completed: task.completed,
-            done: record["done"].as_u64().unwrap_or(0), total: record["total"].as_u64().unwrap_or(0),
-            bytes: record["bytes"].as_u64().unwrap_or(0), error: record["error"].as_str().map(str::to_owned),
+            status, chapters: task.chapters, completed,
+            done, total: record["total"].as_u64().unwrap_or(0),
+            bytes, error: record["error"].as_str().map(str::to_owned),
             video_quality: record["videoQuality"].as_u64().and_then(|q| u32::try_from(q).ok()),
         })
     }
@@ -389,6 +399,13 @@ impl ProgressStore {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn queue_repairs(
+        &self, source: String, work: String, ids: Vec<String>,
+    ) -> Result<(), StorageError> {
+        let mut db = self.lock()?;
+        Ok(park_storage::downloads::queue_repairs(&mut db, &source, &work, &ids)?)
     }
 
     pub fn set_download_queued(

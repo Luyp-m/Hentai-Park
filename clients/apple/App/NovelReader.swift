@@ -332,6 +332,7 @@ private enum NovelNotePanel: String, Identifiable {
     }
     .padding(.vertical)
     .padding(.horizontal,CGFloat(min(48,max(8,style?.novelMargin ?? 16))))
+    .parkEdgeBack(enabled:showBack && pending == nil && notePanel == nil && !showingDirectory && !searchingChapter,back)
     .task(id: retry) { await load() }
     .onDisappear {
       pending?.cancel()
@@ -355,27 +356,30 @@ private enum NovelNotePanel: String, Identifiable {
         }
       }
     #endif
-    .sheet(isPresented: $showingDirectory) {
+    .parkPanel(isPresented: $showingDirectory) {
       VStack(alignment: .leading, spacing: 12) {
         ParkSheetTitle(title: tr("章节目录"), closeLabel: tr("取消")) { showingDirectory = false }
         ParkLocalSearch(text: $chapterFilter, prompt: tr("搜索章节"), tr: tr)
         Toggle(tr("倒序"), isOn: $descending)
         let matches = work.chapters.filter { chapterFilter.isEmpty || $0.title.localizedCaseInsensitiveContains(chapterFilter) }
         if matches.isEmpty { Text(tr("没有结果")).foregroundStyle(.secondary) }
+        ScrollViewReader { proxy in
         List(descending ? Array(matches.reversed()) : matches, id: \.id) { chapter in
           Button { goToChapter(chapter.id) } label: {
             HStack {
-              Text(chapter.title)
-              if chapter.id == key.chapterId { Image(systemName: "checkmark") }
-            }
-          }
+              Text(chapter.title).foregroundColor(.primary)
+              Spacer()
+              if chapter.id == key.chapterId { Image(systemName: "checkmark.circle.fill") }
+            }.frame(minHeight:44).contentShape(Rectangle())
+          }.id(chapter.id)
+        }.parkList().onAppear { if chapterFilter.isEmpty { proxy.scrollTo(key.chapterId,anchor:.center) } }
         }
       }.padding().parkSheet()
       #if os(macOS)
         .frame(minWidth: 360, minHeight: 320)
       #endif
     }
-    .sheet(isPresented: $searchingChapter) {
+    .parkPanel(isPresented: $searchingChapter) {
       VStack(alignment: .leading, spacing: 12) {
         ParkSheetTitle(title: tr("本章搜索"), closeLabel: tr("取消")) { searchingChapter = false }
         ParkLocalSearch(text: $query, prompt: tr("搜索正文"), tr: tr)
@@ -394,6 +398,7 @@ private enum NovelNotePanel: String, Identifiable {
               completedQuery = term
             } catch {}
           }
+        if !query.isEmpty && completedQuery != query { ProgressView().frame(maxWidth:.infinity) }
         let matches = completedQuery == query ? hits : []
         if !query.isEmpty && completedQuery == query && matches.isEmpty { Text(tr("没有结果")).foregroundStyle(.secondary) }
         List(matches) { hit in
@@ -407,7 +412,7 @@ private enum NovelNotePanel: String, Identifiable {
         .frame(minWidth: 360, minHeight: 320)
       #endif
     }
-    .sheet(item: $notePanel) { panel in
+    .parkPanel(item: $notePanel) { panel in
       if let view, let document {
         let font = CGFloat(fontSize) * fontScale
         let start = cursor > 0 && Int(cursor) == text.length
@@ -626,7 +631,7 @@ private enum NovelNotePanel: String, Identifiable {
           }.buttonStyle(.borderless)
         }
         if message != nil { Button(tr("重试")) { Task { await refresh() } } }
-        Button(tr("返回"), action: close).keyboardShortcut(.cancelAction)
+        ParkBack(title:tr("返回"), action:close).keyboardShortcut(.cancelAction)
       } else {
         if panel == .selection {
           NoteTextSelection(text: page, range: $selection).frame(minHeight: 100)

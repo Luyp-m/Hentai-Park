@@ -98,6 +98,7 @@ enum CinemaRules {
     let player: AVPlayer
     @ObservedObject var picture: CinemaPicture
     let title: String
+    let source:String?
     let tr: (String) -> String
     let temporarySpeed: Bool
     let hold: (Bool) -> Void
@@ -118,7 +119,14 @@ enum CinemaRules {
     @State private var orientation = "auto"
     @State private var oriented = false
     @State private var dim = 0.0
-    @State private var rate: Float = 1
+    @AppStorage("park.movie.rate") private var preferredRate: Double = 1
+    @AppStorage("park.movie.bySource") private var bySource = false
+    @AppStorage("park.movie.bySource.rates") private var speeds = Data()
+    private var savedRates:[String:Double] { (try? JSONDecoder().decode([String:Double].self,from:speeds)) ?? [:] }
+    private var rate:Float {
+        if bySource, let source, let speed=savedRates[source] { return Float(speed) }
+        return Float(preferredRate)
+    }
     @State private var position = 0.0
     @State private var duration = 0.0
     @State private var preview: Double?
@@ -211,11 +219,26 @@ enum CinemaRules {
 
     private var touchSurface: some View {
         GeometryReader { geo in
-            Color.clear.contentShape(Rectangle())
-                .gesture(TapGesture(count: 2).onEnded { playPause() }
-                    .exclusively(before: TapGesture().onEnded {
-                        if controls { controls = false } else { reveal() }
-                    }))
+            Group {
+                if #available(iOS 16.0, *) {
+                    Color.clear.contentShape(Rectangle())
+                        .gesture(SpatialTapGesture(count:2).onEnded { tap in
+                            guard !locked, !obscure, phase == .active else { return }
+                            let x = tap.location.x / max(geo.size.width,1)
+                            if x < 0.33 { seek(position - 10) }
+                            else if x > 0.67 { seek(position + 10) }
+                            else { playPause() }
+                        }.exclusively(before:TapGesture().onEnded {
+                            if controls { controls = false } else { reveal() }
+                        }))
+                } else {
+                    Color.clear.contentShape(Rectangle())
+                        .gesture(TapGesture(count:2).onEnded { playPause() }
+                          .exclusively(before:TapGesture().onEnded {
+                            if controls { controls = false } else { reveal() }
+                          }))
+                }
+            }
                 .simultaneousGesture(pan(geo.size))
                 .simultaneousGesture(MagnificationGesture().onEnded { scale in
                     if !locked && abs(scale - 1) > 0.08 { fill = scale > 1 }
@@ -250,6 +273,7 @@ enum CinemaRules {
                 }
                 Menu {
                     options()
+                    if source != nil { Toggle(tr("按站点记住倍速"),isOn:$bySource) }
                     Button(tr("切换画面比例")) { fill.toggle() }
                     Button(tr("自动")) { orientation = "auto"; oriented = true }
                     Button(tr("横屏播放")) { orientation = "landscape"; oriented = true }
@@ -272,8 +296,11 @@ enum CinemaRules {
                 Menu {
                     ForEach([0.5, 0.75, 1, 1.25, 1.5, 2] as [Float], id: \.self) { speed in
                         Button {
-                            rate = speed
-                            if playing && !temporarySpeed { player.rate = rate }
+                            if bySource,let source {
+                                var values=savedRates; values[source]=Double(speed)
+                                if let bytes=try? JSONEncoder().encode(values) { speeds=bytes }
+                            } else { preferredRate=Double(speed) }
+                            if playing && !temporarySpeed { player.rate = speed }
                             reveal()
                         } label: {
                             if speed == rate { Label("\(speed)×", systemImage: "checkmark") }
@@ -327,6 +354,7 @@ enum CinemaRules {
             if denied { orientation = "auto" }
         })
         .task {
+            if player.rate > 0 && !temporarySpeed { player.rate = rate }
             while !Task.isCancelled {
                 update()
                 do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }

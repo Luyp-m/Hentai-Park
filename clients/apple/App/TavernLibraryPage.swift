@@ -34,15 +34,17 @@ private struct TavernTarget: Identifiable {
             if failed {
                 Button(tr("重试")) { revision += 1 }.padding()
             } else if let entries {
+                let visible = entries.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
                 List {
+                    if visible.isEmpty { ParkEmpty(title: tr(query.isEmpty ? "暂无内容" : "没有结果")) }
                     ForEach(["character", "lorebook"], id: \.self) { kind in
                         Section(tr(kind == "character" ? "角色卡" : "世界书")) {
-                            ForEach(entries.filter { $0.kind == kind && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }, id: \.id) { row in
+                            ForEach(visible.filter { $0.kind == kind }, id: \.id) { row in
                                 Button { target = TavernTarget(uid: row.id, kind: kind) } label: { Label(row.title, systemImage: kind == "character" ? "person.crop.square" : "books.vertical") }.buttonStyle(.plain)
                             }
                         }
                     }
-                }
+                }.parkList().parkDismissKeyboard()
             } else { ProgressView().padding() }
         }
         .task(id: revision) {
@@ -50,7 +52,7 @@ private struct TavernTarget: Identifiable {
             do { entries = try await session.localTavernEntries() }
             catch { if !Task.isCancelled { failed = true } }
         }
-        .sheet(item: $target, onDismiss: { revision += 1 }) { selected in
+        .parkPanel(item: $target, onDismiss: { revision += 1 }) { selected in
             TavernEditorSheet(session: session, target: selected, incognito: incognito, tr: tr,
                               close: { target = nil }).id(selected.id + String(incognito))
         }
@@ -283,7 +285,7 @@ private struct TavernTarget: Identifiable {
                 reload()
             } }
         }
-        .sheet(isPresented: Binding(get: { versions != nil }, set: { if !$0 { versions = nil } })) {
+        .parkPanel(isPresented: Binding(get: { versions != nil }, set: { if !$0 { versions = nil } })) {
             VStack(alignment: .leading) {
                 Text(tr("文本版本历史")).font(.headline)
                 if versions?.isEmpty == true { Text(tr("没有找到")) }

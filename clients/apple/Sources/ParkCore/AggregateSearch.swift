@@ -4,6 +4,9 @@ public struct SearchScope: Sendable {
   public let sites: [InstalledSite]
   public let excluded: Set<String>
   fileprivate let referenceDomains: [String: String]
+  public func includeOnly(_ ids:Set<String>)->SearchScope {
+    SearchScope(sites:sites,excluded:excluded.union(sites.map(\.key).filter { !ids.contains($0) }),referenceDomains:referenceDomains)
+  }
 }
 
 extension ProgressSession {
@@ -25,6 +28,7 @@ extension ProgressSession {
     let referenceCategories = category.map { [$0] } ?? domains
     var referenceDomains = [String: String]()
     let available = try await installedSites(library).filter { site in
+      guard site.enabled, site.unavailable != true else { return false }
       if metadataOnly {
         guard site.search == true || site.metadataSearch,
               let domain = referenceCategories.first(where: { site.offersReference(in: $0) }) else { return false }
@@ -128,15 +132,28 @@ public actor AggregateSearch {
 
   private func fetch(_ previous: SiteSearchSection) async {
     var row = previous
-    do {
-      let next = try await session.sitePage(library, site: row.site, keyword: keyword, page: row.page + 1, cursor: row.cursor,
-                                            referenceDomain: referenceDomains[row.id])
-      var ids = Set(row.items.map(\.id))
-      row.items.append(contentsOf: next.items.filter { ids.insert($0.id).inserted })
-      row.page += 1
-      row.hasNext = next.hasNext
-      row.cursor = next.cursor
-    } catch { row.error = error }
+    attempts: for attempt in 0...1 {
+      do {
+        try Task.checkCancellation()
+        let next = try await session.sitePage(library, site: row.site, keyword: keyword,
+          page: row.page + 1, cursor: row.cursor, referenceDomain: referenceDomains[row.id])
+        var ids = Set(row.items.map(\.id))
+        row.items.append(contentsOf: next.items.filter { ids.insert($0.id).inserted })
+        row.page += 1
+        row.hasNext = next.hasNext
+        row.cursor = next.cursor
+        row.error = nil
+        break
+      } catch {
+        row.error = error
+        guard attempt == 0, !closed, !Task.isCancelled else { break }
+        switch error {
+        case SourceFailure.Network, SourceFailure.Timeout:
+          do { try await Task.sleep(nanoseconds: 750_000_000) } catch { return }
+        default: break attempts
+        }
+      }
+    }
     guard !closed, !Task.isCancelled else { return }
     row.busy = false
     rows[row.id] = row

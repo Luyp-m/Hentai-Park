@@ -14,6 +14,8 @@ import SwiftUI
   @State private var settings: SiteSettings?
   @State private var state: SiteOptionState?
   @State private var account: SiteAccount?
+  @State private var expired=false
+  @State private var lastSignedIn=false
   @State private var signingIn = false
   @State private var confirmingSignOut = false
   @State private var values = [String: String]()
@@ -49,6 +51,8 @@ import SwiftUI
       do {
         let result = try await session.siteSettings(library, source: site.key, locale: locale)
         try Task.checkCancellation()
+        expired = lastSignedIn && result.account?.loggedIn == false
+        lastSignedIn = result.account?.loggedIn == true
         settings = result; state = result.state; account = result.account; error = nil
       } catch { if !Task.isCancelled { self.error = siteMessage(error) } }
     }.onDisappear {
@@ -58,7 +62,7 @@ import SwiftUI
       Button(tr("确定"), role: .destructive) {
         perform {
           try await session.signOut(library, source: site.key)
-          account = nil; NotificationCenter.default.post(name: .parkPreviewReset, object: nil); changed?()
+          expired=false; lastSignedIn=false; account = nil; NotificationCenter.default.post(name: .parkPreviewReset, object: nil); changed?()
         }
       }
     }
@@ -68,6 +72,8 @@ import SwiftUI
     List {
       if let form = settings.login {
         Section(header: Text(tr("站点账号"))) {
+          if expired { Text(tr("登录已失效")).foregroundColor(.orange) }
+          if site.accountStatus { Button(tr("刷新")) { attempt += 1 } }
           if let account, account.loggedIn {
             Label(account.name.isEmpty ? tr("已登录") : account.name, systemImage: "person.crop.circle.badge.checkmark").font(.headline)
             Button(tr("退出登录")) { confirmingSignOut = true }
@@ -120,7 +126,7 @@ import SwiftUI
         values = [:]
         perform {
           let result = try await session.signIn(library, source: site.key, values: submitted)
-          account = result; signingIn = false
+          lastSignedIn=result.loggedIn; expired=false; account = result; signingIn = false
           if result.loggedIn { NotificationCenter.default.post(name: .parkPreviewReset, object: nil); changed?(); signedIn?() }
         }
       }.disabled(!form.accepts(values))

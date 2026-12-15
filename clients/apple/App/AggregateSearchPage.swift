@@ -11,6 +11,46 @@ import SwiftUI
   var category: String? = nil
   var preferred: String? = nil
   var metadataOnly = false
+  @AppStorage("park.savedQueries") private var savedQueries = Data()
+  private var saved:[String] { (try? JSONDecoder().decode([String].self,from:savedQueries)) ?? [] }
+  @AppStorage("park.search.presets") private var presets = Data()
+  @AppStorage("park.search.useCache") private var useCache = true
+  @AppStorage("park.search.aliases") private var aliasData = Data()
+  @State private var selectedPreset:QueryPreset?
+  @State private var editAliases = false
+  @State private var aliasDraft = ""
+  @State private var cached = false
+  @State private var memory = [QueryPreset:SearchSnapshot]()
+  private var configurations:[String:QueryPreset] {
+    (try? JSONDecoder().decode([String:QueryPreset].self,from:presets)) ?? [:]
+  }
+  private var aliases:[String] { incognito ? [] : QueryAlias.find(query,in:aliasData) }
+  private var cacheKey:QueryPreset {
+    QueryPreset(term:term,category:domain,sites:scope?.sites.filter { scope?.excluded.contains($0.key)==false }.map(\.key) ?? [],grouped:combine)
+  }
+  private func bookmark() {
+    var next=saved.filter { $0 != term }
+    var scopes=configurations
+    if !saved.contains(term) { next.insert(term,at:0); scopes[term]=cacheKey }
+    else { scopes[term]=nil }
+    if let bytes=try? JSONEncoder().encode(next),let state=try? JSONEncoder().encode(scopes) {
+      savedQueries=bytes; presets=state
+    }
+  }
+  private func restore(_ key:String) {
+    guard let item=configurations[key], category == nil || category==item.category else { query=key; submit(); return }
+    selectedPreset=item; combine=item.grouped; query=key
+    if category==nil && selectedDomain != (item.category ?? "") { selectedDomain=item.category ?? "" }
+    else { scope=nil; rows=[]; term=""; revision+=1; reload+=1 }
+  }
+  @State private var expandedScope = false
+  @State private var localItems = [LibraryWork]()
+  @State private var offlineChapter:OfflineSelection?
+  private struct OfflineSelection:Identifiable {
+    let work:LibraryWork
+    let key:ChapterKey
+    let id = UUID()
+  }
   @State private var history: [String] = []
   @State private var historyError = false
   @State private var selectedDomain = ""
@@ -42,6 +82,18 @@ import SwiftUI
   @State private var siteFilter = ""
   @State private var pendingSearch = false
   @State private var expandHistory = false
+  @State private var saveData = true
+  private var suggestions:[String] {
+    let value = query.trimmingCharacters(in:.whitespacesAndNewlines)
+    guard !incognito, typing, !value.isEmpty, !metadataOnly else { return [] }
+    var seen = Set<String>()
+    return Array((following + history).filter { $0 != value && $0.localizedCaseInsensitiveContains(value) && seen.insert($0).inserted }.prefix(6))
+  }
+  @AppStorage("park.following") private var savedAuthors = Data()
+  @AppStorage("park.groupTitles") private var combine = false
+  private var following: [String] {
+    incognito ? [] : (try? JSONDecoder().decode([String].self, from: savedAuthors)) ?? []
+  }
 
   private var filteredSites: [InstalledSite] {
     let sites = scope?.sites ?? []
@@ -93,6 +145,28 @@ import SwiftUI
                   systemImage: "slider.horizontal.3")
           }.disabled(scope == nil)
         }
+        if !metadataOnly && !incognito {
+          Menu {
+            Toggle(tr("使用缓存结果"),isOn:$useCache)
+            Button(tr("清空预览缓存")) { memory.removeAll(); cached=false }
+            if !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+              Button(tr("搜索别名")) {
+                aliasDraft=aliases.joined(separator:"\n"); editAliases=true
+              }
+            }
+          } label: { Label(tr("更多"),systemImage:"ellipsis.circle") }
+          .parkPanel(isPresented:$editAliases) {
+            VStack {
+              ParkSheetTitle(title:tr("搜索别名"),closeLabel:tr("保存")) {
+                aliasData=QueryAlias.update(query,draft:aliasDraft,in:aliasData); editAliases=false
+              }
+              Text(query).font(.headline)
+              Text("中文 / 日本語 / English").foregroundColor(.secondary)
+              TextEditor(text:$aliasDraft).frame(minHeight:120)
+              Button(tr("取消")) { editAliases=false }
+            }.padding()
+          }
+        }
         if !metadataOnly, #available(iOS 16.0, macOS 13.0, *) {
           PasteButton(payloadType: String.self) { values in
             guard let value = values.first?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return }
@@ -105,7 +179,20 @@ import SwiftUI
   }
 
   @ViewBuilder private var historySection: some View {
-    if !metadataOnly && query.isEmpty && !history.isEmpty {
+    if !metadataOnly && query.isEmpty && !following.isEmpty {
+      Section {
+        DisclosureGroup(tr("已关注作者")) {
+          ForEach(following, id: \.self) { name in
+            HStack {
+              Button(name) { query = name; submit() }.buttonStyle(.borderless)
+              Spacer()
+              FollowButton(name: name, tr: tr)
+            }
+          }
+        }
+      }
+    }
+    if !metadataOnly && !incognito && query.isEmpty && !history.isEmpty {
       Section {
         ForEach(history.prefix(expandHistory ? history.count : 5), id: \.self) { word in
           HStack(spacing: 8) {
@@ -135,15 +222,93 @@ import SwiftUI
     }
   }
 
+  private struct Match: Identifiable {
+    let site: InstalledSite
+    let item: SiteWork
+    var id: [String] { [site.key, item.id] }
+  }
+  private func grouped(_ sections: [SiteSearchSection]) -> some View {
+    let matches = sections.flatMap { row in row.items.map { Match(site: row.site, item: $0) } }
+    let byTitle = Dictionary(grouping: matches) { entry in
+      entry.item.title.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+    let ranked=rankedTitles(Array(byTitle.keys),query:query)
+    return ForEach(ranked, id: \.self) { key in
+      if let entries = byTitle[key], let first = entries.first {
+        DisclosureGroup(first.item.title + " · " + String(entries.count)) {
+          ForEach(entries) { entry in
+            Button(entry.site.name ?? entry.site.key) { selected = (entry.site, entry.item) }
+              .buttonStyle(.borderless).disabled(!(metadataOnly ? entry.site.metadataDetail : entry.site.detail))
+          }
+        }
+      }
+    }
+  }
+
   private var results: some View {
     let overview = group == nil && rows.count > 1
-    let visible = rows.filter { row in
+    let candidates = rows.filter { row in
       if let group { return row.id == group }
       return !row.items.isEmpty || row.error != nil || (!row.busy && row.hasNext)
     }
+    // Keep each result attached to the source that actually returned it.
+    let visible = candidates.filter { !$0.items.isEmpty } + candidates.filter { $0.items.isEmpty }
     let busy = rows.filter(\.busy).count
     return List {
-      if group == nil { historySection }
+      if group == nil {
+        if !incognito && !metadataOnly && !saved.isEmpty && term.isEmpty {
+          Section(tr("应用内收藏")) {
+            ForEach(saved,id:\.self) { value in
+              Button { restore(value) } label: {
+                VStack(alignment:.leading) {
+                  Text(value)
+                  if let preset=configurations[value] {
+                    Text(tr("站点")+" · "+String(preset.sites.count)).font(.caption).foregroundColor(.secondary)
+                  }
+                }
+              }
+            }.onDelete { offsets in
+              var values=saved; var conditions=configurations
+              for i in offsets { conditions[values[i]]=nil }
+              if let bytes=try? JSONEncoder().encode(conditions) { presets=bytes }
+              values.remove(atOffsets:offsets)
+              if let data=try? JSONEncoder().encode(values) { savedQueries=data }
+            }
+          }
+        }
+        historySection
+      }
+      if group == nil && !metadataOnly && !term.isEmpty {
+        if !localItems.isEmpty {
+          Section(tr("已下载")) {
+            ForEach(localItems,id:\.libraryID) { item in
+              DisclosureGroup(item.title) {
+                Text(item.source).font(.caption)
+                ForEach(item.chapters,id:\.id) { chapter in
+                  Button(chapter.title) {
+                    offlineChapter = OfflineSelection(work:item,key:ChapterKey(source:item.source,workId:item.workId,chapterId:chapter.id))
+                  }.buttonStyle(.borderless)
+                }
+              }
+            }
+          }
+        }
+        if busy == 0 && !rows.isEmpty {
+          let broken = rows.filter { $0.error != nil }
+          HStack {
+            Label(String(rows.filter { !$0.items.isEmpty }.count),systemImage:"checkmark.circle")
+            Label(String(rows.filter { $0.error == nil && $0.items.isEmpty }.count),systemImage:"minus.circle")
+            if !broken.isEmpty {
+              Button(tr("重试失败站点")+" · "+String(broken.count)) {
+                let batch = active
+                Task { for row in broken { await batch?.more(site:row.id) } }
+              }.buttonStyle(.borderless)
+            }
+          }.font(.subheadline)
+        }
+      }
+      if group == nil && pendingSearch && visible.isEmpty { ParkPlaceholder().listRowBackground(Color.clear) }
       if group == nil && (pendingSearch || busy > 0) {
         HStack {
           ProgressView().controlSize(.small)
@@ -152,9 +317,11 @@ import SwiftUI
           if !rows.isEmpty { Text("\(rows.count - busy) / \(rows.count)").monospacedDigit() }
         }.foregroundColor(.secondary).listRowBackground(Color.clear)
       }
+      if overview { Toggle(tr("合并同名结果"), isOn: $combine) }
+      if overview && combine { grouped(visible) }
       ForEach(visible) { row in
         Section {
-          ForEach(row.items.prefix(overview ? 3 : row.items.count)) { item in
+          ForEach(row.items.prefix(overview ? (combine ? 0 : 3) : row.items.count)) { item in
             if metadataOnly ? row.site.metadataDetail : row.site.detail {
               Button { typing = false; selected = (row.site, item) } label: {
                 ParkResult(item: item, session: session, source: row.site.key) { Text(item.title) }
@@ -174,13 +341,15 @@ import SwiftUI
               Label(tr("查看全部结果"), systemImage: "arrow.right.circle")
             }.accessibilityHint(row.site.name ?? row.id).accessibilityIdentifier("results:" + row.id)
           } else if row.hasNext && !row.busy && row.error == nil {
-            Button(tr("加载更多")) { Task { await active?.more(site: row.id) } }
+            ParkNextPage(tr:tr,automatic:!saveData && row.page % 5 != 0 && !row.items.isEmpty && selected == nil && active != nil) {
+              Task { await active?.more(site:row.id) }
+            }.id(row.page)
           } else if row.items.isEmpty && !row.busy && row.error == nil { Text(tr("暂无内容")) }
         } header: {
           ParkSiteHeading(name: row.site.name ?? row.site.key, count: row.items.count)
         }
       }
-      if scope != nil && !term.isEmpty && !pendingSearch && visible.isEmpty && busy == 0 {
+      if scope != nil && !term.isEmpty && !pendingSearch && visible.isEmpty && localItems.isEmpty && busy == 0 {
         Label(tr("暂无内容"), systemImage: "magnifyingglass").foregroundColor(.secondary)
           .frame(maxWidth: .infinity, minHeight: 90).listRowBackground(Color.clear)
       }
@@ -192,7 +361,47 @@ import SwiftUI
               pop: { selected = nil }, destinationTitle: selected?.site.name ?? selected?.site.key ?? tr("详情")) {
       VStack(alignment: .leading, spacing: 8) {
         searchHeader
-        if group == nil { filters }
+        if !metadataOnly && !query.isEmpty {
+          let options = QueryAlias.variants(query,aliases:aliases)
+          if !options.isEmpty {
+            ParkFilterStrip {
+              ForEach(options,id:\.self) { value in
+                Button(value) { query=value; submit() }.lineLimit(1)
+              }
+            }
+          }
+          if cached {
+            Button(tr("已缓存")+" · "+tr("刷新")) { memory[cacheKey]=nil; submit() }.font(.caption)
+          }
+        }
+        if !suggestions.isEmpty {
+          ParkFilterStrip {
+            ForEach(suggestions,id:\.self) { word in
+              Button { query = word; submit() } label: { Label(word,systemImage:"magnifyingglass").lineLimit(1) }
+            }
+          }
+        }
+        if group == nil {
+          filters
+          if !metadataOnly {
+            HStack {
+              #if os(iOS)
+              ResourceWebSearch(keyword:query,incognito:incognito,tr:tr)
+              if !incognito && !term.isEmpty {
+                Button {
+                  bookmark()
+                } label: { Image(systemName:saved.contains(term) ? "star.fill" : "star").frame(width:44,height:44) }
+                 .accessibilityLabel(tr(saved.contains(term) ? "取消收藏" : "加入收藏"))
+              }
+              #endif
+              if preferred != nil && !expandedScope {
+                Button(tr("搜索全部站点")) {
+                  expandedScope = true; scope = nil; rows = []; term = ""; revision += 1; reload += 1
+                }
+              }
+            }.font(.subheadline).padding(.horizontal)
+          }
+        }
         else {
           Button { group = nil } label: {
             Label(tr("全部站点"), systemImage: "chevron.backward")
@@ -206,6 +415,8 @@ import SwiftUI
           }.padding(.horizontal)
         } else if scope == nil { ProgressView().frame(maxWidth: .infinity) }
         results
+      }.parkEdgeBack(enabled:!nativeBar) {
+        if group != nil { group = nil } else { back() }
       }
 
     } next: {
@@ -229,7 +440,7 @@ import SwiftUI
       guard scope == nil else { return }
       do {
         guard let library = InstalledSources.library else { throw SiteReadError.malformed }
-        let next = try await session.searchScope(library, category: domain, preferred: preferred, metadataOnly: metadataOnly)
+        let next = try await session.searchScope(library, category: domain, preferred: expandedScope ? nil : preferred, metadataOnly: metadataOnly)
         if category == nil && !metadataOnly && selectedDomain.isEmpty {
           let all = next
           try Task.checkCancellation()
@@ -238,17 +449,39 @@ import SwiftUI
           availableDomains = known.filter(available.contains) + available.subtracting(known).sorted()
         }
         try Task.checkCancellation()
-        scope = next
-        if !metadataOnly {
+        let preset=selectedPreset
+        selectedPreset=nil
+        scope = preset.map { next.includeOnly(Set($0.sites)) } ?? next
+        let privacy = try? await session.privacySettings()
+        try Task.checkCancellation()
+        saveData = privacy == nil || (privacy?.dataSavingMode ?? "off") != "off"
+        if !metadataOnly && !incognito {
           let saved = try await session.searchHistory(historyScope)
           try Task.checkCancellation()
           history = saved
         }
-        if !initialKeyword.isEmpty && term.isEmpty { query = initialKeyword; submit() }
+        if preset != nil { submit() }
+        else if expandedScope && !query.isEmpty { submit() }
+        else if !initialKeyword.isEmpty && term.isEmpty { query = initialKeyword; submit() }
         status = nil
       } catch { if !Task.isCancelled { status = "站点加载失败，请重试" } }
+    }.task(id: term) {
+      localItems = []
+      guard !metadataOnly, !incognito, !term.isEmpty else { return }
+      let key = term
+      let matches = (try? await session.libraryWorks())?.filter {
+        ["comic","novel","video","bundle"].contains($0.media) && $0.downloaded && !$0.invalidDownload && $0.pendingDeletion == nil && !$0.chapters.isEmpty &&
+        ($0.title.localizedCaseInsensitiveContains(key) || $0.workId.caseInsensitiveCompare(key) == .orderedSame ||
+          (resourceIdentity(key).count>=4 && resourceIdentity($0.workId)==resourceIdentity(key)))
+      }
+      if !Task.isCancelled && key == term { localItems = matches ?? [] }
     }.task(id: revision) {
       guard let library = InstalledSources.library, let scope, !term.isEmpty else { return }
+      let snapshotKey=cacheKey
+      let cacheEnabled=useCache && !incognito && !metadataOnly
+      if cacheEnabled && rows.isEmpty, let prior=memory[snapshotKey], Date().timeIntervalSince(prior.time)<180 {
+        rows=prior.rows; cached=true; pendingSearch=false
+      }
       let batch = AggregateSearch(session: session, library: library, keyword: term, scope: scope, resuming: rows)
       active = batch
       await batch.start()
@@ -256,11 +489,24 @@ import SwiftUI
         guard !Task.isCancelled, active === batch else { break }
         pendingSearch = false
         rows = snapshot
+        if cacheEnabled && useCache && !cached && !snapshot.isEmpty &&
+          !snapshot.contains(where:{ $0.busy || $0.error != nil || $0.page>1 }) {
+          if memory.count>=6,let oldest=memory.min(by:{ $0.value.time<$1.value.time })?.key { memory[oldest]=nil }
+          memory[snapshotKey]=SearchSnapshot(rows:snapshot)
+        }
       }
       await batch.close()
       if active === batch { active = nil }
     }
-    .sheet(isPresented: $choosing) {
+    .onReceive(NotificationCenter.default.publisher(for:.parkPreviewReset)) { _ in memory.removeAll(); cached=false }
+    #if os(iOS)
+    .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in memory.removeAll(); cached=false }
+    #endif
+    .onChange(of:useCache) { if !$0 { memory.removeAll(); cached=false } }
+    .parkPanel(item:$offlineChapter) { entry in
+      OfflineSearchReader(session:session,work:entry.work,initial:entry.key,locale:locale,tr:tr)
+    }
+    .parkPanel(isPresented: $choosing) {
       VStack(alignment: .leading) {
         ParkSheetTitle(title: tr("站点"), closeLabel: tr("取消")) { choosing = false }
         HStack {
@@ -326,10 +572,82 @@ import SwiftUI
     guard scope != nil else { return }
     typing = false
     group = nil
+    cached=false
     term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     pendingSearch = !term.isEmpty
     if !metadataOnly && !incognito && !term.isEmpty { editHistory(.remember(term: term)) }
     rows = []
     revision += 1
+  }
+}
+
+@MainActor private struct OfflineSearchReader:View {
+  let session:ProgressSession
+  let work:LibraryWork
+  let initial:ChapterKey
+  let locale:String
+  let tr:(String)->String
+  @Environment(\.dismiss) private var dismiss
+  @State private var current:ChapterKey?
+  @State private var anchor:NovelReaderAnchor?
+  var body:some View {
+    let key = current ?? initial
+    Group {
+      if work.media == "video" {
+        MovieReader(key:key,title:work.title,incognito:false,showBack:true,tr:tr,back:{ dismiss() },
+                    immersive:true,episodes:work.chapters,selectEpisode:{ current = $0 })
+      } else if work.media == "novel" {
+        NovelReader(session:session,key:key,work:work,incognito:false,locale:locale,showBack:true,tr:tr,
+                    back:{ dismiss() },changeChapter:{ current = $0 },navigationAnchor:$anchor)
+      } else if work.media == "bundle" {
+        BundleReaderPage(session:session,work:work,chapter:key.chapterId,incognito:false,tr:tr,back:{ dismiss() })
+      } else {
+        PageReader(incognito:false,tr:tr,session:session,key:key,work:work,showBack:true,back:{ dismiss() },changeChapter:{ current = $0 })
+      }
+    }.id(key)
+  }
+}
+
+private struct QueryPreset:Codable,Hashable {
+  let term:String
+  let category:String?
+  let sites:[String]
+  let grouped:Bool
+}
+private struct SearchSnapshot {
+  let rows:[SiteSearchSection]
+  let time=Date()
+}
+enum QueryAlias {
+  static func groups(_ data:Data)->[[String]] {
+    (try? JSONDecoder().decode([[String]].self,from:data)) ?? []
+  }
+  static func find(_ term:String,in data:Data)->[String] {
+    let value=term.trimmingCharacters(in:.whitespacesAndNewlines)
+    guard !value.isEmpty else { return [] }
+    return groups(data).first { row in row.contains { $0.caseInsensitiveCompare(value) == .orderedSame } }?
+      .filter { $0.caseInsensitiveCompare(value) != .orderedSame } ?? []
+  }
+  static func update(_ term:String,draft:String,in data:Data)->Data {
+    var seen=Set<String>()
+    let words=([term]+draft.components(separatedBy:.newlines)).map { String($0.trimmingCharacters(in:.whitespacesAndNewlines).prefix(180)) }
+      .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }.prefix(12)
+    let edited=Set(words.map{$0.lowercased()})
+    var rows=groups(data).map { $0.filter { !edited.contains($0.lowercased()) } }.filter{$0.count>1}
+    if words.count>1 { rows.insert(Array(words),at:0) }
+    return (try? JSONEncoder().encode(rows)) ?? data
+  }
+  static func variants(_ text:String, aliases:[String])->[String] {
+    var output=aliases
+    let candidate=text.folding(options:.widthInsensitive,locale:Locale(identifier:"en_US_POSIX"))
+    if let range=candidate.range(of:#"(?i)\b[a-z]{2,9}[-_ ]?[0-9]{2,7}\b"#,options:.regularExpression) {
+      let code=String(candidate[range]).uppercased()
+      let letters=code.prefix(while:{$0.isLetter})
+      let digits=code.filter{$0.isNumber}
+      output.insert(String(letters)+"-"+digits,at:0)
+      output.append(String(letters)+digits)
+    }
+    var seen=Set([text.lowercased()])
+    return output.filter { seen.insert($0.lowercased()).inserted }
   }
 }

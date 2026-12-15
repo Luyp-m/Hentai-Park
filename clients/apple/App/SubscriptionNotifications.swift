@@ -61,6 +61,7 @@
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
       async -> UNNotificationPresentationOptions {
+      if notification.request.identifier == "park.local.profile.expiry" { return [.banner, .list] }
       let info = notification.request.content.userInfo
       guard info["payload"] as? String == "subscriptions",
         let session = try? await ProgressSession.openApplicationLibrary() else { return [] }

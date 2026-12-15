@@ -11,6 +11,7 @@ import ParkCore
   let tr: (String) -> String
   let back: () -> Void
 
+  @State private var filter = ""
   @State private var listing: VoiceFolder?
   @State private var child: VoiceNode?
   @State private var playOnOpen = true
@@ -37,8 +38,14 @@ import ParkCore
     } else {
       VStack(alignment: .leading) {
         ParkHeader(title: folder?.name ?? work.title, backTitle: tr("返回"), back: back) { EmptyView() }
+        let entries = listing?.entries ?? []
+        if entries.count > 8 || !filter.isEmpty {
+          ParkLocalSearch(text:$filter,prompt:tr("搜索"),tr:tr).padding(.horizontal)
+        }
+        let visible = entries.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
         List {
-          ForEach(listing?.entries ?? []) { node in
+          if visible.isEmpty && !filter.isEmpty && !loading { ParkEmpty(title:tr("没有结果")) }
+          ForEach(visible) { node in
             if node.type == "directory" {
               Button { child = node } label: { Label(node.name, systemImage: "folder.fill") }
             } else if node.playable {
@@ -57,16 +64,16 @@ import ParkCore
               Button { attachment = node } label: { Label(node.name, systemImage: "captions.bubble") }
             } else { Text(node.name) }
           }
-          if loading { ProgressView() }
+          if loading || selecting { ProgressView().frame(maxWidth:.infinity) }
           if let problem {
             Text(tr(problem))
           }
           if !loading && (listing?.nextPage != nil || loadedAttempt != attempt && problem != nil) {
             Button(tr(problem == nil ? "加载更多" : "重试")) { attempt += 1 }
           }
-          if listing?.entries.isEmpty == true && !loading && problem == nil { Text(tr("暂无内容")) }
-        }
-      }
+          if listing?.entries.isEmpty == true && !loading && problem == nil { ParkEmpty(title:tr("暂无内容"),symbol:"waveform") }
+        }.parkList().parkDismissKeyboard()
+      }.parkEdgeBack(enabled:!selecting,back)
       .task(id: attempt) {
         guard loadedAttempt != attempt else { return }
         loading = true
@@ -83,7 +90,7 @@ import ParkCore
         } catch { if !Task.isCancelled { problem = siteMessage(error) } }
       }
       .siteConfirmation(prompt, tr: tr)
-      .sheet(item: $attachment) { node in
+      .parkPanel(item: $attachment) { node in
         VoiceCaptionPage(session: session, library: library, key: ChapterKey(source: site, workId: work.id, chapterId: node.id),
           node: node, tr: tr, dismiss: { attachment = nil }, seek: nil)
       }
@@ -105,8 +112,7 @@ import ParkCore
 
   var body: some View {
     VStack(alignment: .leading) {
-      Button(tr("返回"), action: dismiss).padding(.horizontal)
-      Text(node.name).font(.headline).padding(.horizontal)
+      ParkSheetTitle(title:node.name,closeLabel:tr("完成"),close:dismiss).padding(.horizontal)
       if let cues {
         List(cues.indices, id: \.self) { index in
           let cue = cues[index]

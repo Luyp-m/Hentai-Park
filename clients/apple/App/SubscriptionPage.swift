@@ -118,7 +118,7 @@ import SwiftUI
               }
             }
             if showsEvents {
-              if data.events.isEmpty { Text(tr("暂无订阅更新")) }
+              if data.events.isEmpty { ParkEmpty(title: tr("暂无订阅更新"), symbol: "bell") }
               ForEach(Array(data.events.prefix(100))) { event in
                 HStack {
                 Button {
@@ -193,7 +193,7 @@ import SwiftUI
         try Task.checkCancellation()
         data = updated
       } catch { if !Task.isCancelled { status = "加载失败" } }
-    }.sheet(item: $editor) { draft in
+    }.parkPanel(item: $editor) { draft in
       SubscriptionEditor(session: session, original: draft.original, locale: locale, tr: tr) {
         editor = nil
         retry += 1

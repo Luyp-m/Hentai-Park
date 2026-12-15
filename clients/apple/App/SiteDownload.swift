@@ -12,6 +12,8 @@ import SwiftUI
   @State private var selected: Set<String>
   @State private var chapterQuery = ""
   @State private var pickingLine = false
+  @State private var preflight:Int?
+  @State private var verified=Set<Int>()
   @State private var grant: VideoLines?
   @State private var options: [VideoLine] = []
   @State private var message: String?
@@ -36,7 +38,15 @@ import SwiftUI
       if pickingLine {
         if grant == nil && message == nil { ProgressView() }
         List(Array(options.enumerated()), id: \.offset) { index, line in
-          Button(line.label) { save(index: UInt32(index)) }
+          VStack(alignment:.leading) {
+            Button(line.label) { save(index: UInt32(index)) }.buttonStyle(.borderless).disabled(preflight != nil)
+            if preflight == index { ProgressView() }
+            else {
+              Button { preflight=index } label: {
+                Label(tr("下载预检"),systemImage:verified.contains(index) ? "checkmark.circle.fill" : "stethoscope")
+              }.buttonStyle(.borderless).font(.caption).disabled(preflight != nil)
+            }
+          }
         }
         if options.isEmpty && message != nil {
           Button(tr("重试")) { retry += 1 }
@@ -66,6 +76,17 @@ import SwiftUI
       }
     }
     .padding().disabled(saving).interactiveDismissDisabled(saving).parkSheet(compact: work.chapters.count == 1)
+    .task(id:preflight) {
+      guard let i=preflight, let grant, options.indices.contains(i) else { return }
+      message=nil
+      defer { preflight=nil }
+      do {
+        let route=try await session.stream(grant,index:Int32(i))
+        try await MediaPreflight.verify(route)
+        try Task.checkCancellation()
+        verified.insert(i)
+      } catch { if !Task.isCancelled { verified.remove(i); message=siteMessage(error) } }
+    }
     .task(id: pickingLine ? retry : -1) {
       guard pickingLine, let episode = chapters.first?.id else { return }
       grant = nil
@@ -125,6 +146,7 @@ import SwiftUI
       LazyVStack(alignment: .leading, spacing: 8) {
         HStack {
           Text(tr(work.media == "video" ? "选集" : "章节")).font(.headline)
+          Text(String(work.chapters.count)).foregroundColor(.secondary).monospacedDigit()
           Spacer()
           Button(tr(descending ? "倒序" : "正序")) { descending.toggle() }
           Button(tr("管理章节")) { choose([]) }
@@ -133,7 +155,9 @@ import SwiftUI
         if work.chapters.count > 8 {
           ParkLocalSearch(text: $filter, prompt: tr("搜索章节"), tr: tr)
         }
-        ForEach(rows.filter { filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter) }, id: \.id) { row in
+        let shown = rows.filter { filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter) }
+        if shown.isEmpty { ParkEmpty(title:tr("没有结果")) }
+        ForEach(shown, id: \.id) { row in
           Button { open(row) } label: {
             HStack {
               Text(row.title).foregroundColor(readIDs.contains(row.id) ? .secondary : .primary)
@@ -160,7 +184,7 @@ import SwiftUI
           readIDs = saved; hasReadState = true; loadFailed = false
         } catch { if !Task.isCancelled { loadFailed = true } }
       }
-      .sheet(isPresented: $editing) {
+      .parkPanel(isPresented: $editing) {
         VStack(alignment: .leading, spacing: 12) {
           HStack {
             Text(tr("已选 {count}").replacingOccurrences(of: "{count}", with: String(selected.count))).font(.headline)
@@ -210,7 +234,7 @@ import SwiftUI
         .frame(minWidth: 320, minHeight: 300)
         #endif
         .disabled(saving).interactiveDismissDisabled(saving).parkSheet()
-        .sheet(isPresented: $downloading) {
+        .parkPanel(isPresented: $downloading) {
           SiteDownload(session: session, library: library, detail: detail, work: work, tr: tr, initialSelection: selected)
         }
       }

@@ -73,6 +73,9 @@ public struct InstalledSite: Identifiable, Sendable {
   public let random: Bool
   fileprivate let resolveLink: Bool
   public let subscriptionUpdates: Bool
+  public let enabled: Bool
+  public let accountRequired: Bool
+  public let accountStatus: Bool
   public let nativeVideo: Bool
   public let unavailable: Bool?
   let rankings: Bool
@@ -114,6 +117,9 @@ public struct InstalledSite: Identifiable, Sendable {
     random = site["random"] as? Bool == true
     resolveLink = site["resolveLink"] as? Bool == true
     subscriptionUpdates = site["subscriptionUpdates"] as? Bool == true
+    enabled = site["enabled"] as? Bool != false
+    accountRequired = site["accountRequired"] as? Bool == true
+    accountStatus = site["accountStatus"] as? Bool == true
     nativeVideo = site["nativeVideo"] as? Bool == true
     unavailable = site["unavailable"] as? Bool
     rankings = site["rankings"] as? Bool == true
@@ -586,6 +592,9 @@ extension ProgressSession {
       try service.clearSiteCookies(key: source, browser: SiteCookieRecovery(), request: request)
     }
     try await SiteBrowserCookies.clear(source)
+    for slot in 2...3 {
+      try await SiteBrowserCookies.clear("profile:\(slot):" + source)
+    }
   }
   #endif
 
@@ -922,6 +931,56 @@ extension ProgressSession {
       let service = try library.service(directory: root, request: request)
       let images = try service.sourceImages(source: site, store: store, request: request)
       return try images.load(address: address, request: request)
+    }
+  }
+}
+
+extension ProgressSession {
+  // Only return the version summary. Update offers stay in the core and are never applied here.
+  public func inspectOfficialUpdates(_ library:SourceLibrary) async throws -> (versions:[String:String], incomplete:Bool) {
+    let root = directory
+    return try await run { _,request in
+      let service = try library.service(directory:root,request:request)
+      let result = try service.checkPluginUpdates(request:request)
+      var versions = [String:String]()
+      for update in result.items() {
+        guard let row = try JSONSerialization.jsonObject(with:Data(update.description().utf8)) as? [String:Any],
+          let prior = row["existing"] as? [String:Any], let key = prior["key"] as? String else { throw SiteReadError.malformed }
+        if row["entry"] is NSNull { versions[key] = "" }
+        else if let next = row["entry"] as? [String:Any], let version = next["version"] as? String {
+          versions[key] = (prior["version"] as? String ?? "—") + " → " + version
+        } else { throw SiteReadError.malformed }
+      }
+      return (versions,result.incomplete())
+    }
+  }
+}
+
+extension ProgressSession {
+  // Refresh the official catalog before previewing. Only positive version changes qualify.
+  public func offerForUpgrade(_ library:SourceLibrary,key:String,version:String,app:String) async throws -> PluginOffer {
+    let root=directory
+    return try await run { _,request in
+      let service=try library.service(directory:root,request:request)
+      let changes=try service.checkPluginUpdates(request:request)
+      for change in changes.items() {
+        guard let row=try JSONSerialization.jsonObject(with:Data(change.description().utf8)) as? [String:Any],
+          let prior=row["existing"] as? [String:Any],prior["key"] as? String==key,
+          let entry=row["entry"] as? [String:Any],entry["key"] as? String==key,
+          let next=entry["version"] as? String,
+          (prior["version"] as? String ?? "—")+" → "+next==version else { continue }
+        return try service.previewPluginChange(change:change,app:app,request:request)
+      }
+      throw SourceFailure.Unavailable
+    }
+  }
+  public func installUpgrade(_ library:SourceLibrary,offer:PluginOffer) async throws {
+    let root=directory
+    guard let preview=try JSONSerialization.jsonObject(with:Data(offer.description().utf8)) as? [String:Any],
+      preview["origin"] as? String=="official",preview["manifest"] is [String:Any] else { throw SourceFailure.Unsupported }
+    try await run { _,request in
+      let service=try library.service(directory:root,request:request)
+      try service.confirmPlugin(offer:offer,browser:SiteCookieRecovery(),request:request)
     }
   }
 }

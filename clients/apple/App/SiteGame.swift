@@ -20,7 +20,8 @@ import SwiftUI
 
   var body: some View {
     VStack {
-      Button(tr("返回"), action: back)
+      ParkHeader(title:tr("开始游戏"),backTitle:tr("返回"),back:back) { EmptyView() }
+        .environment(\.parkStack,false)
       if let problem {
         Text(tr(problem))
         if problem == "游戏加载失败" { Button(tr("重试"), action: reload) }
@@ -53,7 +54,7 @@ import SwiftUI
       } else {
         ProgressView()
       }
-    }.task(id: retry) {
+    }.parkEdgeBack(enabled:!keysVisible && (!ready || failed),back).task(id: retry) {
       guard #available(iOS 17, macOS 14, *) else {
         problem = "当前设备暂不支持在线游戏"
         return

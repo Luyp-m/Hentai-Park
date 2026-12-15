@@ -36,7 +36,7 @@ private struct DownloadPreferences: Decodable, Sendable {
   }
 }
 
-public struct LibraryWorkID: Hashable, Sendable {
+public struct LibraryWorkID: Hashable, Sendable, Encodable {
   let source: String
   let work: String
 }
@@ -249,6 +249,15 @@ extension ProgressSession {
     }
   }
 
+  public func queueRepairs(_ work: LibraryWork, ids: Set<String>) async throws {
+    let settings = try await preferences(DownloadPreferences.self)
+    guard settings.adultConfirmed == true, !ids.isEmpty, work.downloaded, !work.invalidDownload,
+          work.pendingDeletion == nil else { throw SiteReadError.malformed }
+    try await run { store, _ in
+      try store.queueRepairs(source: work.source, work: work.workId, ids: Array(ids))
+    }
+  }
+
   public func setDownloadQueued(_ work: LibraryWork, resume: Bool) async throws {
     try await run { store, _ in
       try store.setDownloadQueued(source: work.source, work: work.workId, resume: resume)
@@ -308,6 +317,7 @@ extension ProgressSession {
   /// 一次唤醒持续到队列清空。下载文件、断点及跨窗口并发额度均由核心管理。
   public func processDownloads(
     _ library: SourceLibrary, wifi: Bool, gameGrant: @escaping @Sendable ([String]) async -> GameLinks? = { _ in nil },
+    scheduling: @escaping @Sendable () async -> (LibraryWorkID?,Bool) = { (nil,false) },
     observeQueue: (@Sendable () async -> AsyncStream<Void>)? = nil,
     reportFailure: @escaping @Sendable (LibraryWorkID, SourceFailure?) async -> Void = { _, _ in },
     changed: @escaping @Sendable () async -> Void
@@ -316,6 +326,7 @@ extension ProgressSession {
     func readLimits() async throws -> Limits? {
       let settings = try await preferences(DownloadPreferences.self)
       guard settings.adultConfirmed == true, wifi || settings.downloadWifiOnly != true else { return nil }
+      if await scheduling().1 { return (1,1,1) }
       return (settings.limit(settings.downloadSiteConcurrency, default: 3),
               settings.limit(settings.downloadTaskConcurrency, default: 1),
               settings.limit(settings.downloadConcurrency, default: 3))
@@ -323,11 +334,14 @@ extension ProgressSession {
     var failed = Set<LibraryWorkID>()
     var failedGames = Set<[String]>()
     func pendingWorks() async throws -> [LibraryWorkID] {
-      try await libraryWorks().compactMap { work -> LibraryWorkID? in
+      let items = try await libraryWorks().compactMap { work -> LibraryWorkID? in
         guard !work.invalidDownload, work.pendingDeletion == nil,
           work.downloadStatus == 0 || work.downloadStatus == 1 else { return nil }
         return work.libraryID
       }
+      let policy = await scheduling()
+      guard let first=policy.0, items.contains(first) else { return items }
+      return [first]+items.filter { $0 != first }
     }
     while true {
       try Task.checkCancellation()
@@ -401,6 +415,10 @@ extension ProgressSession {
             admission = try await readLimits()
             for id in try await pendingWorks() where !failed.contains(id) && scheduled.insert(id).inserted {
               remaining.append(id)
+            }
+            if let first=await scheduling().0, let index=remaining.firstIndex(of:first) {
+              remaining.remove(at:index)
+              remaining.insert(first,at:remaining.startIndex)
             }
             listen()
           case .closed: break

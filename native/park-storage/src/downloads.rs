@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 mod queue;
 pub use queue::{
-    change_queue_batch, change_status, finish_chapter, plan, record_failure, video_pending, with_chapter, ActiveDownloads, DownloadPlan, DownloadSlot,
+    queue_repairs, change_queue_batch, change_status, finish_chapter, plan, record_failure, video_pending, with_chapter, ActiveDownloads, DownloadPlan, DownloadSlot,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -332,6 +332,9 @@ fn delete_selected(db: &mut Connection, source: &str, work: &str, requested: Opt
             .retain(|c| !c["id"].as_str().is_some_and(|id| scope.contains(id)));
         if let Some(completed) = data["completed"].as_array_mut() {
             completed.retain(|c| !c.as_str().is_some_and(|id| scope.contains(id)));
+        }
+        if let Some(ids) = data["repairChapters"].as_array_mut() {
+            ids.retain(|c| !c.as_str().is_some_and(|id| scope.contains(id)));
         }
         for name in ["videoFiles", "bundleNodes"] {
             if let Some(map) = data[name].as_object_mut() {

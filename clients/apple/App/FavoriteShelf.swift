@@ -66,7 +66,7 @@ private extension View {
             } catch { if !Task.isCancelled { message = "加载失败"; rows = nil } }
         }
         .onReceive(NotificationCenter.default.publisher(for: .parkFavoritesChanged)) { _ in revision += 1 }
-        .sheet(isPresented: $editing) {
+        .parkPanel(isPresented: $editing) {
             VStack(alignment: .leading, spacing: 16) {
                 Text(tr(target == nil ? "新建分类" : "重命名分类")).font(.headline)
                 TextField(tr("分类"), text: $draft).textFieldStyle(.roundedBorder).onSubmit(save)
@@ -74,7 +74,7 @@ private extension View {
                     Button(tr("取消"), role: .cancel) { editing = false }
                     Button(tr("确定"), action: save).keyboardShortcut(.defaultAction)
                 }
-            }.padding()
+            }.padding().parkSheet(compact:true).interactiveDismissDisabled(busy)
         }
         .alert(tr("删除分类「{value0}」？").replacingOccurrences(of: "{value0}", with: target?.name ?? ""), isPresented: $deleting) {
             Button(tr("取消"), role: .cancel) {}
@@ -238,6 +238,8 @@ private extension View {
 
 @MainActor final class ShelfOptions: ObservableObject {
     @Published var term = ""
+    @Published var duplicates = false
+    @Published var activity = 0
     @Published var category: Int64?
     @Published var grid = true
     @Published var display = ShelfPreferences()
@@ -274,8 +276,17 @@ private extension View {
             default: return info(work)?.added ?? 0
             }
         }
+        var repeated = Set<String>()
+        if duplicates {
+            var seen = Set<String>()
+            for work in works where work.favorite {
+                let normalized = resourceIdentity(work.title)
+                if !normalized.isEmpty && !seen.insert(normalized).inserted { repeated.insert(normalized) }
+            }
+        }
         return works.filter { work in
-            work.favorite && (term.isEmpty || work.title.localizedCaseInsensitiveContains(term)) &&
+            work.favorite && (!duplicates || repeated.contains(resourceIdentity(work.title))) &&
+                (activity == 0 || (activity == 1 ? work.historyMs == nil : work.historyMs != nil)) && (term.isEmpty || work.title.localizedCaseInsensitiveContains(term)) &&
                 (category == nil || categoryName.map(work.categoryNames.contains) == true) &&
                 (display.libraryFilterKind == "all" || work.media == display.libraryFilterKind) &&
                 (sources.isEmpty || sources.contains(work.source)) &&
@@ -378,6 +389,16 @@ private extension View {
                         }
                     }
                 }.accessibilityElement(children: .contain)
+                .contextMenu {
+                    if !localOnly { Button(tr("作品详情")) { details(work) } }
+                    Button(tr("批量选择")) {
+                        options.selecting = true
+                        options.selected.insert(work.libraryID)
+                    }
+                    if canOpenLocal, let chapter = work.historyChapter, work.chapters.contains(where:{ $0.id == chapter }) {
+                        Button(tr("继续阅读")) { open(work,chapter) }
+                    }
+                }
         }
     }
 
@@ -391,11 +412,30 @@ extension Notification.Name {
     static let parkPreviewReset = Notification.Name("park.preview.reset")
 }
 
-// One store per library window. Only decoded thumbnails and the first six entries
+// One store per library window. Decoded thumbnails and bounded feed candidates
 // live here. Neither signed URLs nor image data are persisted by this store.
 @MainActor final class ParkPreviewStore: ObservableObject {
     @Published private(set) var generation = UUID()
     @Published var feedRevision = 0
+    @Published private(set) var updatedSites = Set<String>()
+    private var seen = [String: Set<String>]()
+
+    func noteUpdates(site: String, ids: Set<String>) {
+        let old = seen[site]
+        if let old, !ids.isSubset(of: old) { updatedSites.insert(site) }
+        let combined = (old ?? []).union(ids)
+        seen[site] = combined.count > 256 ? Set(ids.prefix(256)) : combined
+    }
+    func acknowledge(_ site: String) { updatedSites.remove(site) }
+    func forgetUpdates() { seen.removeAll(); updatedSites.removeAll() }
+    var channelHistory = [String: SourceResults.ReturnPage]()
+    private var pendingImages = [[String]:Task<CGImage,Error>]()
+    private var recentAuthors=[String]()
+    func recordAuthors(_ names:[String]) {
+        recentAuthors.append(contentsOf:Set(names.filter{!$0.isEmpty}.prefix(5)))
+        recentAuthors=Array(recentAuthors.suffix(60))
+    }
+    func interested(_ name:String)->Bool { recentAuthors.lazy.filter{$0==name}.prefix(2).count==2 }
     private let images = NSCache<NSArray, CGImage>()
     private final class Preview {
         let items: [SiteWork]
@@ -407,10 +447,14 @@ extension Notification.Name {
     init() {
         images.totalCostLimit = 40 * 1024 * 1024
         images.countLimit = 160
-        pages.countLimit = 64
+        pages.countLimit = 24
     }
 
     func reset() {
+        recentAuthors.removeAll()
+        for task in pendingImages.values { task.cancel() }
+        pendingImages.removeAll()
+        channelHistory.removeAll()
         images.removeAllObjects()
         pages.removeAllObjects()
         generation = UUID()
@@ -422,22 +466,44 @@ extension Notification.Name {
         return cached.items
     }
     func remember(_ items: [SiteWork], key: [String]) {
-        pages.setObject(Preview(Array(items.prefix(6))), forKey: key as NSArray)
+        pages.setObject(Preview(Array(items.prefix(48))), forKey: key as NSArray)
     }
 
     func image(_ key: [String]) -> CGImage? {
         images.object(forKey: key as NSArray)
     }
+    func warm(session:ProgressSession,source:String,address:String) async {
+        let token = generation
+        let key = [token.uuidString,source,address]
+        guard pendingImages.count < 3, image(key) == nil else { return }
+        do { try await Task.sleep(nanoseconds:220_000_000) } catch { return }
+        guard !Task.isCancelled, generation == token, pendingImages.count < 3 else { return }
+        _ = try? await thumbnail(key,session:session,source:source,address:address,generation:token)
+    }
     func thumbnail(_ key: [String], session: ProgressSession, source: String,
                    address: String, generation token: UUID) async throws -> CGImage {
         if let existing = image(key) { return existing }
-        try await Task.sleep(nanoseconds: 90_000_000)
+        if let pending=pendingImages[key] { return try await pending.value }
+        try await Task.sleep(nanoseconds: 55_000_000)
+        while pendingImages.count >= 6 {
+            try Task.checkCancellation()
+            guard generation == token else { throw CancellationError() }
+            if let existing=image(key) { return existing }
+            if let pending=pendingImages[key] { return try await pending.value }
+            try await Task.sleep(nanoseconds: 70_000_000)
+        }
+        try Task.checkCancellation()
         guard generation == token, let library = InstalledSources.library else { throw CancellationError() }
         if let existing = image(key) { return existing }
-        let asset = try await session.siteImage(library, site: source, address: address)
-        try Task.checkCancellation()
-        let decoded = try await decodedPage(asset, maxSize: 360)
-        try Task.checkCancellation()
+        if let pending = pendingImages[key] { return try await pending.value }
+        let task = Task {
+            let asset = try await session.siteImage(library, site:source,address:address)
+            try Task.checkCancellation()
+            return try await decodedPage(asset,maxSize:360)
+        }
+        pendingImages[key] = task
+        defer { if generation == token { pendingImages[key] = nil } }
+        let decoded = try await task.value
         guard generation == token else { throw CancellationError() }
         images.setObject(decoded, forKey: key as NSArray, cost: decoded.bytesPerRow * decoded.height)
         return decoded
@@ -524,6 +590,21 @@ extension Notification.Name {
                 action("标为已读") { apply(.markRead) }.disabled(targets.isEmpty)
                 action("取消收藏") { removing = true }.disabled(targets.isEmpty)
             } else {
+                ParkFilterStrip {
+                    if let library=InstalledSources.library {
+                        BatchInspection(session:session,library:library,works:visible,tr:tr)
+                    }
+                    Button { options.duplicates.toggle() } label: {
+                        Label(tr("书库中已有相似作品"),systemImage:options.duplicates ? "checkmark.circle.fill" : "square.on.square")
+                    }
+                    if !incognito {
+                        Picker(tr("浏览历史"),selection:$options.activity) {
+                            Text(tr("全部")).tag(0)
+                            Text(tr("未读")).tag(1)
+                            Text(tr("最近阅读")).tag(2)
+                        }.pickerStyle(.menu)
+                    }
+                }.buttonStyle(.borderless)
                 if searching || !options.term.isEmpty {
                     HStack {
                         ParkLocalSearch(text: $options.term, prompt: tr("搜索"), tr: tr)
@@ -554,7 +635,7 @@ extension Notification.Name {
             if !outcome.isEmpty { Text(outcome) }
         }
         .disabled(working)
-        .sheet(item: $panel) { sheet in
+        .parkPanel(item: $panel) { sheet in
             switch sheet {
             case .filters: filterPanel
             case .categories: categoryPanel

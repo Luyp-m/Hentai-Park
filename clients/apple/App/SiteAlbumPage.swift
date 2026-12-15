@@ -119,10 +119,10 @@ import SwiftUI
         }
         .onChange(of: dates) { _ in fillEmptyFilter() }.onChange(of: media) { _ in fillEmptyFilter() }
         .siteConfirmation(prompt, tr: tr)
-        .sheet(isPresented: $pickingDates) {
+        .parkPanel(isPresented: $pickingDates) {
             AlbumDates(dates: dates, tr: tr) { dates = $0; pickingDates = false }
         }
-        .sheet(item: $selected) { entry in
+        .parkPanel(item: $selected) { entry in
             AlbumDestination(session: session, library: library, site: site, entry: entry, locale: locale,
                              incognito: incognito, tr: tr, close: { selected = nil })
         }
