@@ -113,7 +113,7 @@ import SwiftUI
         try await session.enqueueDownload(work: work, detail: detail, chapters: chapters, lines: grant, index: index)
         queue.didEnqueue()
         dismiss()
-      } catch { message = "保存失败，请重试" }
+      } catch { message = siteMessage(error) }
     }
   }
 }
