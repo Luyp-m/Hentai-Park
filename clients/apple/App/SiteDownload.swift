@@ -19,7 +19,8 @@ import SwiftUI
   @State private var message: String?
   @State private var retry = 0
   @State private var saving = false
-  @State private var destinationStatus: String?
+  @State private var destinationReady: Bool?
+  @State private var destinationRetry = 0
 
   init(session: ProgressSession, library: SourceLibrary, detail: SiteWork, work: LibraryWork,
        tr: @escaping (String) -> String, initialSelection: Set<String> = []) {
@@ -42,7 +43,7 @@ import SwiftUI
           VStack(alignment:.leading) {
             let eligible = grant?.downloadEligible(index: Int32(index)) == true
             Button(line.label) { save(index: UInt32(index)) }.buttonStyle(.borderless)
-              .disabled(preflight != nil || !eligible)
+              .disabled(preflight != nil || !eligible || destinationReady != true)
             Text(tr(eligible ? "格式支持离线保存，实际可用性待确认" : "此线路不支持离线保存"))
               .font(.caption).foregroundStyle(.secondary)
             if preflight == index { ProgressView() }
@@ -70,7 +71,17 @@ import SwiftUI
           }))
         }
       }
-      if let destinationStatus { Text(tr(destinationStatus)).font(.caption).foregroundStyle(.secondary) }
+      HStack {
+        if let destinationReady {
+          Label(tr(destinationReady ? "本地存储基本检查通过，所需空间待确认" : "本地存储检查未通过"), systemImage: destinationReady ? "checkmark.circle" : "exclamationmark.triangle")
+          if !destinationReady {
+            Button(tr("重试")) { self.destinationReady = nil; destinationRetry += 1 }
+          }
+        } else {
+          ProgressView()
+          Text(tr("正在检查本地存储"))
+        }
+      }.font(.caption).foregroundStyle(.secondary)
       if let message { Text(tr(message)) }
       HStack {
         Button(tr("取消")) { dismiss() }
@@ -82,18 +93,18 @@ import SwiftUI
         if !pickingLine {
           Button(tr(work.media == "video" ? "选择下载线路" : "开始下载")) {
             if work.media == "video" { pickingLine = true } else { save(index: nil) }
-          }.buttonStyle(.borderedProminent).disabled(chapters.isEmpty)
+          }.buttonStyle(.borderedProminent).disabled(chapters.isEmpty || (work.media != "video" && destinationReady != true))
         }
       }
     }
     .padding().disabled(saving).interactiveDismissDisabled(saving).parkSheet(compact: work.chapters.count == 1)
-    .task {
+    .task(id: destinationRetry) {
       do {
         try await session.preflightDownloadDestination()
         try Task.checkCancellation()
-        destinationStatus = "本地存储基本检查通过，所需空间待确认"
+        destinationReady = true
       } catch {
-        if !Task.isCancelled { destinationStatus = "本地存储检查未通过，请检查下载目录和空间" }
+        if !Task.isCancelled { destinationReady = false }
       }
     }
     .task(id:preflight) {
@@ -127,7 +138,7 @@ import SwiftUI
   }
 
   private func save(index: UInt32?) {
-    guard !saving else { return }
+    guard !saving, destinationReady == true else { return }
     saving = true
     message = nil
     Task {
