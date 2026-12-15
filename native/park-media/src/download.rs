@@ -218,6 +218,14 @@ pub async fn game_file(
     direct_file(transport, session, line, dir, "file", cancel, true, None, progress).await
 }
 
+fn invalidate_resume_journal(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(Error::Storage),
+    }
+}
+
 fn invalid_file_prefix(prefix: &[u8]) -> bool {
     let text = String::from_utf8_lossy(prefix);
     let text = text.trim_start_matches('\u{feff}').trim_start();
@@ -346,11 +354,7 @@ async fn direct_file(
     // Invalidate the old journal before truncating a partial file. A crash must not
     // leave a new partial file paired with the previous representation validator.
     if offset == 0 {
-        match fs::remove_file(&info) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(_) => return Err(Error::Storage),
-        }
+        invalidate_resume_journal(&info)?;
     }
     let mut output = io(fs::OpenOptions::new()
         .create(true)
@@ -673,5 +677,32 @@ mod eligibility_tests {
         for format in ["", "html", "json", "m3u8", "../mp4", "unknown"] {
             assert!(direct_extension(format).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod journal_reset_tests {
+    use super::*;
+
+    #[test]
+    fn restart_invalidates_only_old_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("file.part.json");
+        let partial = dir.path().join("file.part");
+        fs::write(&journal, b"old validator").unwrap();
+        fs::write(&partial, b"partial").unwrap();
+        invalidate_resume_journal(&journal).unwrap();
+        assert!(!journal.exists());
+        assert_eq!(fs::read(&partial).unwrap(), b"partial");
+        invalidate_resume_journal(&journal).unwrap();
+    }
+
+    #[test]
+    fn journal_removal_failure_blocks_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("file.part.json");
+        fs::create_dir(&journal).unwrap();
+        assert!(invalidate_resume_journal(&journal).is_err());
+        assert!(journal.is_dir());
     }
 }
