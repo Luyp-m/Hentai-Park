@@ -68,6 +68,10 @@ import SwiftUI
       if let message { Text(tr(message)) }
       HStack {
         Button(tr("取消")) { dismiss() }
+        if pickingLine {
+          Button(tr("返回")) { pickingLine = false; preflight = nil; verified.removeAll(); message = nil }
+            .disabled(preflight != nil)
+        }
         Spacer()
         if !pickingLine {
           Button(tr(work.media == "video" ? "选择下载线路" : "开始下载")) {
@@ -91,6 +95,7 @@ import SwiftUI
     .task(id: pickingLine ? retry : -1) {
       guard pickingLine, let episode = chapters.first?.id else { return }
       grant = nil
+      verified.removeAll()
       options = []
       message = nil
       do {
@@ -99,7 +104,9 @@ import SwiftUI
         try Task.checkCancellation()
         grant = found
         options = found.options()
-        if options.isEmpty { message = "此影片暂无可用播放地址" }
+        if options.isEmpty {
+          message = found.webPlayback() != nil ? "仅支持网页播放，暂无离线下载线路" : "此影片暂无可用播放地址"
+        }
       } catch { if !Task.isCancelled { message = siteMessage(error) } }
     }
   }
