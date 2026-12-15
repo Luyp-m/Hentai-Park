@@ -1,5 +1,18 @@
 # 项目总控任务记录
 
+## 2026-12-15 · dev 网站统计目录
+
+基线 d1d5a48，代码 e71d3e0。查看[逐项验收矩阵及构建、设备记录](website-statistics-handoff.md)、[架构与权限评估](website-statistics-audit.md)和[导入契约](website-statistics-contract.md)。
+
+| 任务 | 状态 | 交付与待办 |
+|---|---|---|
+| SW01、SW03–04、SW06–10、SW13–14 | PASS | 独立分区、解析、存储、绑定、查询、隐私门槛、测试及双构建 |
+| SW02 | BLOCKED | Similarweb 成人分类接口授权、展示和历史缓存权未证实 |
+| SW05 | PARTIAL | 授权文件与 HTTPS 通道已用隔离数据验证，缺真实持权通用数据源 |
+| SW11–12、SW15–16 | PARTIAL | 原生展示与回归已验证部分路径，Release 已安装启动，真机交互与真实账号流程未签收 |
+
+统计分区默认成人，其他行业独立切换，不预置榜单或使用过滤名单。下载 U04 继续 BLOCKED。
+
 ## 2026-12-15 · dev 下载模块
 
 当前状态为**待真机后台验收**。以[验收矩阵](download-acceptance.md)和[工程报告](download-review.md)为准。未发现已有独立总控文件，本页从此次交付开始记录。

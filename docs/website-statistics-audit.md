@@ -1,26 +1,38 @@
-# 通用网站统计目录：前置审计
+# 网站统计目录审计与架构
 
-基线：312277a69e8650e2349dd8d0e00827b1c8bf805e
+2026-12-15，在 dev 的 d1d5a48479d6d72ed332d70b803fd4ca458ba598 上重新审计。旧交接仅覆盖离线校验，当前状态见[验收矩阵](website-statistics-handoff.md)，输入边界见[数据契约](website-statistics-contract.md)。
 
-## 已确认
-- source-contract 已有 rankings、rankingOnly、metadataOnly、动态选项及能力声明。
-- docs/SOURCE_API.md 排行榜契约现有 kind 为 work、actress、seller、genre，不应将网站伪装为作品。
-- 现有排行榜不使用普通首页磁盘缓存。
-- 保留插件网络权限、版本校验、安装与更新机制。
-- 不修改现有插件协议、核心数据库或 UniFFI，直到独立评审。
+## 复用范围
 
-## 任务状态
-| 任务 | 状态 | 说明 |
-|---|---|---|
-| SW01 | PASS | 前置契约审计完成 |
-| SW02 | BLOCKED | 尚无经验证的授权数据接口及许可 |
-| SW03–SW04 | REVIEW | 独立离线契约与校验器，待评审 |
-| SW05 | BLOCKED | 未实现真实站点适配器 |
-| SW06 | PARTIAL | 已提交 JSON 校验测试，未执行；无 HTML 解析 |
-| SW07–SW16 | PENDING | 等待契约与存储方案评审 |
+- [插件协议](SOURCE_API.md)、[Web 契约](../clients/web/packages/source-contract/src/types.ts)、[Rust 插件目录](../native/park-runtime/src/catalog.rs)中的 rankings 类型包括 work、actress、seller、genre。网站没有作品 ID、详情和播放语义。保留 JS 清单能力、域名授权、版本和摘要校验、安装代次及更新路径，不向 rankings 注入新类型。
+- [发现服务](../native/park-ffi/src/source_service/discovery.rs)从现有目录读取已安装插件，沿用运行时获取 Manifest，仅在内部发现 JSON 增加可选 websiteDomains。[InstalledSite](../clients/apple/Sources/ParkCore/SourceLibrary.swift)对旧记录默认空数组。仅对已启用且可用的域名做精确或带点子域匹配，不向插件传递统计记录。清单可能包含 CDN，匹配仅作提示。
+- [排行榜](../clients/apple/App/ChartPage.swift)独立面板使用 ParkHeader、parkPanel、ParkFilterStrip、parkList 和八语言文案。默认成人分区，其他行业需切换，分区变化重建状态。无痕模式隐藏入口。[ParkCore](../clients/apple/Sources/ParkCore/WebsiteStatistics.swift)每次操作检查年龄确认和无痕偏好，调用用户确认后才会导入或联网。
+- [统计服务](../native/park-ffi/src/source_service/website_statistics.rs)通过 UniFFI 扩展现有 ProgressStore。传输使用现有 SourceService 和 [park-net](../native/park-net/src/transport.rs)，复用代理、信任根、目标限制、无凭据 Media 会话和 Request 取消。仅解析固定数据结构，无新 JS 引擎、脚本执行、登录桥接、站点爬取和过滤名单导入。
+- 统计接口返回有类型的 Swift 模型。Rust 通过 JSON 字符串传递分页结果，生成代码按现有构建流程保存在隔离构建目录。既有搜索、作品榜偏好和下载工作队列无写路径变更。
 
-## 通用统计模块边界
-仅处理授权的非成人行业统计数据；默认不预设特定行业。过滤名单用于安全过滤，不转换为资源推荐目录。不得绕过登录、访问限制或反自动化机制。真实接入前核实数据授权、缓存权限和接口契约。
+## 授权评估
 
-## 回归要求
-现有插件、作品排行榜、下载和账号状态不受影响。网络失败保留历史快照；空响应与解析失败不可覆盖有效数据。下载 U04 仍按原验收矩阵保留 BLOCKED。
+[Similarweb Top Sites 官方接口](https://developers.similarweb.com/reference/top-sites-all-traffic)描述按分类、地区和月份查询的流量榜，访问需要 API 密钥及相应套餐。原始排名、站点及变化字段须以获准返回的样本校准，不能用分页下标推算。公开说明与[网站使用条款](https://www.similarweb.com/corp/legal/terms/)不足以证明本工程拥有成人分类读取、展示或持久缓存权。
+
+SW02 保持 BLOCKED。缺少分类授权、可使用的样本和明确的本地历史留存及清除要求。未请求真实数据，通用入口拒绝 Similarweb 直连和带查询参数的地址。取得授权后再核查分类标识、地区、月度边界、字段单位、分页完整性、费用及留存期。若需私有密钥或限期删除，现有无凭据通道和手动清空策略不适用。禁止用未授权的镜像、Cookie 或页面抓取代替。
+
+## 存储与一致性
+
+[核心库](../native/park-storage/src/schema.sql)与既有迁移保持不动。统计库位于应用支持目录的 `website-statistics/directory.sqlite`，与 `park/` 并列，不加入原备份和恢复契约。Swift 设目录排除系统备份，iOS 设完整文件保护。SQLite 开启外键和 secure_delete，忙等待上限 3 秒。数据未额外加密，文件保护不构成设备失陷时的保密承诺。
+
+| 表 | 键与职责 |
+|---|---|
+| provider | 分区、来源唯一，网络来源附加请求主机 |
+| snapshot | 来源、分类、地区、月份、规范行 SHA-256 唯一，更新时间为最近成功同步的 Unix 秒 |
+| website | 快照与规范域名联合主键，保存原始名次与可空变化，按排名和域名索引 |
+| current | 每个来源、分类、地区、月份指向最后一次成功提交的版本 |
+| sync | 各分区最近 100 次结果、快照 ID 和时间，不记录原文、URL、凭据或底层异常 |
+| preference | 各分区独立筛选 JSON，首页显式筛选时保存 |
+
+解析完成后开启 IMMEDIATE 事务，写入来源和去重快照、批量写行、切换指针并记录成功。相同内容只刷新同步时间。失败或提交前检查到取消时回滚，另尽力记录粗粒度错误。查询在一个事务内返回选项、原始排名、分页标记和最近同步状态。每页 100 条，可按月查历史。旧修订保留在库内，面板只展示每月当前版本。分区清空级联删除全部修订、同步记录和偏好。
+
+## 已知边界
+
+- 仅接受有权长期本地保存的快照。历史版本无自动过期删除，长期积累会增加占用。过期提示以统计月份早于上月或同步时间超过 45 天为准。
+- 分类由授权提供方声明。结构校验无法判定域名实际内容、所有权、安全性或数据真伪。统计项不提供自动访问或资源推荐。
+- 授权勾选和请求地址仅保留在当前面板，退出需重新提供。多页查询间另一个窗口若更新同一快照，需重新打开面板读取最新顺序。网络取消不撤销已经完成的提交。
