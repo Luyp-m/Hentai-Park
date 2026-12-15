@@ -39,7 +39,11 @@ import SwiftUI
         if grant == nil && message == nil { ProgressView() }
         List(Array(options.enumerated()), id: \.offset) { index, line in
           VStack(alignment:.leading) {
-            Button(line.label) { save(index: UInt32(index)) }.buttonStyle(.borderless).disabled(preflight != nil)
+            let eligible = grant?.downloadEligible(index: Int32(index)) == true
+            Button(line.label) { save(index: UInt32(index)) }.buttonStyle(.borderless)
+              .disabled(preflight != nil || !eligible)
+            Text(tr(eligible ? "格式支持离线保存，实际可用性待确认" : "此线路不支持离线保存"))
+              .font(.caption).foregroundStyle(.secondary)
             if preflight == index { ProgressView() }
             else {
               Button { preflight=index } label: {
