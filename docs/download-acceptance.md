@@ -51,3 +51,11 @@ Use authorized synthetic media fixtures and temporary directories. Record PASS/F
 - Audit network error mapping across Rust and Swift, cancellation ownership, retry races, partial cleanup and crash consistency. Existing tests do not cover all scenarios above.
 - Verify generated binding naming and availability; check localization keys and compatibility with existing game downloads and media MIME types.
 - Do not mark the module accepted until builds and relevant regression/device tests pass.
+
+## Handoff checklist
+
+Remote changes include Rust unit tests for retry policy, byte ranges, response MIME/prefix, format eligibility, journal reset and batch queue eligibility; Apple package tests cover existing/missing destination directories and regular-file rejection. These tests have not been executed. Run the ParkCore test target on a supported Apple host after generating the binary dependency.
+
+Static compatibility review: no schema migration or new runtime dependency was introduced. Failure history still uses the existing opaque-key UserDefaults store and checks privacy before new persistence; existing history is not automatically erased. Verify incognito transitions, legacy records and manual export locally. No claim of full compatibility is made.
+
+Remaining acceptance blockers: compile and binding generation, full/readonly disk fixtures, end-to-end queue races and crash recovery, actual network-error mapping (media transport currently collapses some failures into Unavailable), and device lifecycle. Fix failures on dev before declaring acceptance. Do not treat the unit tests as evidence of passing integration scenarios.
