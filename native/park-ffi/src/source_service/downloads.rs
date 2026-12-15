@@ -533,3 +533,50 @@ impl SourceService {
         result
     }
 }
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn transient_failures_retry_with_bounded_backoff() {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = retry_chapter(
+            || {
+                attempts += 1;
+                match attempts {
+                    1 => Err(SourceFailure::Network),
+                    2 => Err(SourceFailure::Timeout),
+                    _ => Ok(42),
+                }
+            },
+            |delay| { delays.push(delay); Ok(()) },
+        );
+        assert!(matches!(result, Ok(42)));
+        assert_eq!(attempts, 3);
+        assert_eq!(delays, vec![10, 30]);
+    }
+
+    #[test]
+    fn permanent_failure_is_not_retried() {
+        let mut attempts = 0;
+        let result = retry_chapter::<()>(
+            || { attempts += 1; Err(SourceFailure::Unsupported) },
+            |_| panic!("permanent failure must not wait"),
+        );
+        assert!(matches!(result, Err(SourceFailure::Unsupported)));
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn cancellation_during_backoff_stops_retry() {
+        let mut attempts = 0;
+        let result = retry_chapter::<()>(
+            || { attempts += 1; Err(SourceFailure::Network) },
+            |_| Err(SourceFailure::Cancelled),
+        );
+        assert!(matches!(result, Err(SourceFailure::Cancelled)));
+        assert_eq!(attempts, 1);
+    }
+}
