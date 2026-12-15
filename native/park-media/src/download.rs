@@ -334,6 +334,15 @@ async fn direct_file(
         }
         _ => return Err(Error::Unavailable),
     };
+    // Invalidate the old journal before truncating a partial file. A crash must not
+    // leave a new partial file paired with the previous representation validator.
+    if offset == 0 {
+        match fs::remove_file(&info) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return Err(Error::Storage),
+        }
+    }
     let mut output = io(fs::OpenOptions::new()
         .create(true)
         .write(true)
