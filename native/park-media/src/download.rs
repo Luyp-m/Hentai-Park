@@ -215,6 +215,13 @@ pub async fn game_file(
     direct_file(transport, session, line, dir, "file", cancel, true, None, progress).await
 }
 
+fn invalid_file_mime(value: &str) -> bool {
+    let mime = value.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    mime.starts_with("text/") || mime == "application/json"
+        || mime.ends_with("+json") || mime == "application/xhtml+xml"
+        || mime == "application/xml" || mime.ends_with("+xml")
+}
+
 async fn direct_file(
     transport: &Transport,
     session: &Session,
@@ -282,12 +289,10 @@ async fn direct_file(
     {
         return Err(Error::Unavailable);
     }
-    if game {
-        let mime = response.headers.get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
-        if response.status.as_u16() != 200 || mime.starts_with("text/") || mime.contains("json") || mime.contains("html") {
-            return Err(Error::Unavailable);
-        }
+    let mime = response.headers.get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok()).unwrap_or_default();
+    if invalid_file_mime(mime) || (game && response.status.as_u16() != 200) {
+        return Err(Error::Unavailable);
     }
     let current = response
         .headers
@@ -600,6 +605,25 @@ mod range_tests {
                       "bytes 0-18446744073709551615/20", "bytes */20",
                       "bytes 0-9/*", "items 0-9/20"] {
             assert_eq!(content_range(value), None, "{value}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::invalid_file_mime;
+
+    #[test]
+    fn rejects_document_responses() {
+        for mime in ["text/html; charset=utf-8", "APPLICATION/JSON", "application/problem+json", "application/xhtml+xml", "application/xml"] {
+            assert!(invalid_file_mime(mime), "{mime}");
+        }
+    }
+
+    #[test]
+    fn accepts_binary_or_unspecified_responses() {
+        for mime in ["video/mp4", "audio/mpeg", "application/octet-stream", ""] {
+            assert!(!invalid_file_mime(mime), "{mime}");
         }
     }
 }
