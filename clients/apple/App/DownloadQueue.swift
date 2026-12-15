@@ -286,6 +286,7 @@ import UniformTypeIdentifiers
             guard foreground && (!wifiOnly || self.wifi==true) && UserDefaults.standard.bool(forKey:"park.retryOnce") else { break guardRetry }
             try await opened.changeQueue(items,resume:true)
             retryOnce.subtract(retryIDs)
+            for item in items { forget(item.libraryID) }
             revision += 1
             try await opened.processDownloads(library,wifi:wifi,gameGrant:{ key in await self.takeGameGrant(key) },
               scheduling:{ await self.scheduling() }, observeQueue:{ await self.changesWhileDownloading() },
