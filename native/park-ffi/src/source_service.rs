@@ -421,6 +421,12 @@ impl VideoLines {
             })
             .collect()
     }
+    /// Structural eligibility only; does not guarantee remote availability.
+    pub fn download_eligible(&self, index: i32) -> bool {
+        !self.live && usize::try_from(index).ok()
+            .and_then(|i| self.grant.get(i))
+            .is_some_and(|line| park_media::download::extension(line, false).is_ok())
+    }
     pub fn play(&self, index: i32, request: Arc<Request>) -> Result<Arc<PlaybackSession>> {
         let grant = self
             .grant
