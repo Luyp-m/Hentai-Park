@@ -1,6 +1,7 @@
 import AVFoundation
 import ParkCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor struct ChartPage: View {
   let session: ProgressSession
@@ -8,6 +9,7 @@ import SwiftUI
   let incognito: Bool
   let tr: (String) -> String
   let back: () -> Void
+  @State private var directoryOpen = false
   @State private var charts: [SiteChart]?
   @State private var active: SiteChart?
   @State private var settings: ChartSettings?
@@ -17,7 +19,11 @@ import SwiftUI
 
   var body: some View {
     VStack(alignment: .leading) {
-      ParkHeader(title: tr("排行榜"), backTitle: tr("返回"), back: back) { EmptyView() }
+      ParkHeader(title: tr("排行榜"), backTitle: tr("返回"), back: back) {
+        if !incognito {
+          Button { directoryOpen = true } label: { Label(tr("网站统计"), systemImage: "globe") }
+        }
+      }
       if let error {
         Text(tr(error)).padding(.horizontal)
         Button(tr("重试")) { attempt += 1 }.padding(.horizontal)
@@ -41,7 +47,14 @@ import SwiftUI
                      locale: locale, incognito: incognito, tr: tr, settings: settings) { self.settings = $0 }
           .id(active.id)
       } else { ProgressView().padding() }
-    }.task(id: attempt) {
+    }
+    .parkPanel(isPresented: $directoryOpen) {
+      if !incognito {
+        WebsiteDirectory(session: session, locale: locale, tr: tr) { directoryOpen = false }
+      }
+    }
+    .onChange(of: incognito) { if $0 { directoryOpen = false } }
+    .task(id: attempt) {
       guard charts == nil else { return }
       do {
         guard let library = InstalledSources.library else { throw SiteReadError.malformed }
@@ -76,6 +89,210 @@ import SwiftUI
     tr(["feed":"吃瓜","gallery":"三次元美图","illustration":"二次元美图","doujin":"本子","anime":"里番",
         "jav":"JAV","adult":"成人视频","shortvideo":"短视频","aiDrama":"AI短剧","recording":"录播",
         "live":"直播","asmr":"音声","novel":"小说","tavern":"酒馆","onlineGame":"在线游戏","game":"游戏资源","other":"创作社区"][id] ?? id)
+  }
+}
+
+@MainActor private struct WebsiteDirectory: View {
+  let session: ProgressSession
+  let locale: String
+  let tr: (String) -> String
+  let close: () -> Void
+  @State private var adult = true
+
+  var body: some View {
+    VStack(spacing: 12) {
+      ParkSheetTitle(title: tr("网站统计"), closeLabel: tr("完成"), close: close).padding(.horizontal)
+      Picker(tr("分类"), selection: $adult) {
+        Text(tr("成人网站")).tag(true)
+        Text(tr("其他行业")).tag(false)
+      }.pickerStyle(.segmented).padding(.horizontal)
+      WebsiteSection(session: session, adult: adult, locale: locale, tr: tr).id(adult)
+    }
+  }
+}
+
+@MainActor private struct WebsiteSection: View {
+  let session: ProgressSession
+  let adult: Bool
+  let locale: String
+  let tr: (String) -> String
+  @State private var page: WebsitePage?
+  @State private var rows: [WebsiteRank] = []
+  @State private var sites: [InstalledSite] = []
+  @State private var endpoint = ""
+  @State private var approved = false
+  @State private var importing = false
+  @State private var clearing = false
+  @State private var editing = false
+  @State private var error: String?
+  @State private var job: Task<Void, Never>?
+
+  var body: some View {
+    VStack(spacing: 8) {
+      if let page, !page.options.isEmpty {
+        ParkFilterStrip {
+          filter(page, "分类", \.category, category)
+          filter(page, "地区", \.region, region)
+          filter(page, "统计月份", \.period, { $0 })
+          filter(page, "来源", \.provider, { $0 })
+        }.disabled(job != nil)
+      }
+      if job != nil {
+        HStack {
+          ProgressView()
+          Button(tr("取消")) { job?.cancel() }
+        }
+      }
+      List {
+        Section {
+          DisclosureGroup(isExpanded: $editing) {
+            controls
+          } label: {
+            Label(tr("导入") + " / " + tr("刷新"), systemImage: "arrow.triangle.2.circlepath")
+          }
+          if let error {
+            Text(tr(error)).foregroundColor(.orange)
+          } else if let code = page?.last, ["network","parse","storage","rejected"].contains(code) {
+            Text(tr("最近同步失败")).foregroundColor(.orange)
+          }
+          if let updated = rows.map(\.date).max() {
+            Text(tr("已缓存") + " · " + tr("最近更新") + " " + updated.formatted(date: .abbreviated, time: .shortened))
+              .font(.caption).foregroundColor(.secondary)
+          }
+        }
+        if rows.isEmpty && job == nil {
+          Text(tr("没有匹配的统计数据")).foregroundColor(.secondary)
+          if page == nil { Button(tr("重试")) { start() } }
+          else if page?.options.isEmpty == false { Button(tr("全部")) { start(filters: WebsiteFilters()) } }
+        }
+        ForEach(rows) { item in rankRow(item) }
+        if page?.more == true {
+          Button(tr("加载更多")) { start(filters: page?.filters, more: true) }.disabled(job != nil)
+        }
+        if page?.options.isEmpty == false || page?.last != nil {
+          Button(tr("清空"), role: .destructive) { clearing = true }.disabled(job != nil)
+        }
+      }.parkList().parkDismissKeyboard()
+    }
+    .onAppear { if page == nil { start() } }
+    .task(id: rows.isEmpty) {
+      // Manifest discovery may be slow on first launch. Keep filtering and paging independent.
+      guard !rows.isEmpty, sites.isEmpty, let library = InstalledSources.library,
+            let installed = try? await session.installedSites(library), !Task.isCancelled else { return }
+      sites = installed
+    }
+    .onDisappear { job?.cancel() }
+    .fileImporter(isPresented: $importing, allowedContentTypes: [.json, .html]) { result in
+      switch result {
+      case .success(let url): start(input: .file(url))
+      case .failure(let failure): error = siteMessage(failure)
+      }
+    }
+    .confirmationDialog(tr("清空当前分区的快照、历史和筛选偏好？"), isPresented: $clearing, titleVisibility: .visible) {
+      Button(tr("清空"), role: .destructive) { start(clear: true) }
+      Button(tr("取消"), role: .cancel) {}
+    }
+  }
+
+  private var controls: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(tr("仅导入已获展示和本地保存许可的统计快照。")).font(.footnote).foregroundColor(.secondary)
+      Toggle(tr("我有权获取、展示并在本机保留历史快照"), isOn: $approved).font(.subheadline)
+      Button(tr("本地导入") + " · JSON / HTML") { importing = true }.disabled(!approved)
+      TextField(tr("授权快照地址（不含凭据）"), text: $endpoint)
+        .textFieldStyle(.roundedBorder).disableAutocorrection(true)
+        #if os(iOS)
+        .keyboardType(.URL).textInputAutocapitalization(.never)
+        #endif
+      Button(tr("刷新")) {
+        guard let library = InstalledSources.library else { error = "站点加载失败"; return }
+        start(input: .remote(endpoint.trimmingCharacters(in: .whitespacesAndNewlines), library))
+      }.disabled(!approved || endpoint.isEmpty)
+    }.disabled(job != nil).buttonStyle(.bordered)
+  }
+
+  private func filter(_ page: WebsitePage, _ title: String, _ key: WritableKeyPath<WebsiteFilters, String>,
+                      _ name: @escaping (String) -> String) -> some View {
+    let values = Set(page.options.map { $0[keyPath: key] }).sorted()
+    let current = page.filters[keyPath: key]
+    let fallback = tr(title == "统计月份" ? "最新" : "全部")
+    return Menu(tr(title) + " · " + (current.isEmpty ? fallback : name(current))) {
+      ForEach([""] + values, id: \.self) { value in
+        Button {
+          var next = page.filters
+          next[keyPath: key] = value
+          start(filters: next)
+        } label: {
+          let text = value.isEmpty ? fallback : name(value)
+          if value == current { Label(text, systemImage: "checkmark") } else { Text(text) }
+        }
+      }
+    }
+  }
+
+  private func region(_ value: String) -> String {
+    value == "global" ? tr("全球") : Locale(identifier: locale).localizedString(forRegionCode: value) ?? value
+  }
+
+  private func category(_ value: String) -> String {
+    tr(["adult":"成人网站", "adult_video":"成人视频", "adult_audio":"成人音频", "adult_comics":"成人漫画",
+        "adult_fiction":"成人小说", "science":"科学", "education":"教育", "reference":"参考资料"][value] ?? value)
+  }
+
+  private func rankRow(_ row: WebsiteRank) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      HStack(alignment: .firstTextBaseline) {
+        Text("#" + String(row.rank)).font(.headline.monospacedDigit()).foregroundColor(.accentColor)
+        Text(verbatim: row.domain).font(.headline)
+        Spacer(minLength: 4)
+        if let delta = row.change {
+          Text(delta == 0 ? "–" : (delta > 0 ? "↑ " : "↓ ") + String(abs(delta)))
+            .font(.subheadline.monospacedDigit()).foregroundColor(.secondary)
+        }
+      }
+      Text([category(row.category), region(row.region), row.period, row.provider].joined(separator: " · "))
+        .font(.caption).foregroundColor(.secondary)
+      if row.stale(at: Date()) {
+        Label(tr("数据可能已过期"), systemImage: "clock").font(.caption).foregroundColor(.orange)
+      }
+      if let site = sites.first(where: { $0.matchesWebsite(row.domain) }) {
+        Label(site.name ?? site.key, systemImage: "puzzlepiece.extension").font(.caption)
+      }
+    }.padding(.vertical, 3)
+  }
+
+  private func start(filters: WebsiteFilters? = nil, more: Bool = false,
+                     input: ProgressSession.StatisticsInput? = nil, clear: Bool = false) {
+    guard job == nil else { return }
+    error = nil
+    job = Task {
+      defer { job = nil }
+      do {
+        if clear {
+          try await session.clearStatistics(adult: adult)
+          rows = []; page = nil; endpoint = ""; approved = false
+        }
+        if let input {
+          try await session.syncStatistics(adult: adult, input: input, approved: approved)
+          editing = false
+        }
+        let next = try await session.websitePage(adult: adult, filters: filters, offset: more ? UInt32(rows.count) : 0)
+        try Task.checkCancellation()
+        page = next
+        if more {
+          let known = Set(rows.map(\.id))
+          rows += next.rows.filter { !known.contains($0.id) }
+        } else { rows = next.rows }
+        if next.options.isEmpty { editing = true }
+      } catch {
+        guard !Task.isCancelled else { return }
+        switch error {
+        case SourceFailure.Parse: self.error = "快照格式或分类不匹配"
+        case SourceFailure.Configuration: self.error = "地址不可用"
+        default: self.error = siteMessage(error)
+        }
+      }
+    }
   }
 }
 

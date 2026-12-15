@@ -6,6 +6,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use uniffi::{Object, Record};
 use url::Url;
 mod plugins;
+mod website_statistics;
 mod dictionaries;
 pub use dictionaries::DictionaryIndex;
 mod host_video;

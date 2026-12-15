@@ -61,6 +61,7 @@ public struct InstalledSite: Identifiable, Sendable {
   public let category: String?
   public let mediaType: String?
   public let homepage: URL?
+  let websiteDomains: [String]
   public let entryFeed: Feed?
   public let search: Bool?
   public let detail: Bool
@@ -95,12 +96,13 @@ public struct InstalledSite: Identifiable, Sendable {
   let reverseOnly: Bool?
   public var id: String { key }
 
-  fileprivate init(_ site: [String: Any]) throws {
+  init(_ site: [String: Any]) throws {
     guard let id = site["key"] as? String, !id.isEmpty else { throw SiteReadError.malformed }
     key = id
     name = site["name"] as? String
     category = site["category"] as? String
     mediaType = site["type"] as? String
+    websiteDomains = (site["websiteDomains"] as? [String] ?? []).map { $0.lowercased() }
     homepage = (site["homepage"] as? String).flatMap { value -> URL? in
       guard let url = URL(string: value), url.scheme?.lowercased() == "https",
             url.host?.isEmpty == false, url.user == nil, url.password == nil else { return nil }
