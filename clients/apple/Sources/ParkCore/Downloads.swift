@@ -147,6 +147,25 @@ extension ProgressSession {
     #endif
   }
 
+  /// Checks the local destination only; unknown remote size is not a capacity guarantee.
+  private func checkDownloadDestination(_ root: URL) throws {
+    let fm = FileManager.default
+    var directory = root
+    // A configured destination may not exist yet; inspect its nearest existing parent.
+    while !fm.fileExists(atPath: directory.path) {
+      let parent = directory.deletingLastPathComponent()
+      guard parent.path != directory.path else { throw SourceFailure.Storage }
+      directory = parent
+    }
+    let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .volumeAvailableCapacityKey])
+    guard values.isDirectory == true, fm.isWritableFile(atPath: directory.path) else {
+      throw SourceFailure.Storage
+    }
+    if let available = values.volumeAvailableCapacity, available <= 0 {
+      throw SourceFailure.Storage
+    }
+  }
+
   public func enqueueDownload(
     work: LibraryWork, detail: SiteWork, chapters: [OfflineChapter],
     lines: VideoLines? = nil, index: UInt32? = nil
@@ -156,6 +175,7 @@ extension ProgressSession {
     let settings = try await preferences(DownloadPreferences.self)
     guard settings.adultConfirmed == true else { throw SiteReadError.malformed }
     let root = try downloadDirectory(configured: settings.downloadDirectory)
+    try checkDownloadDestination(root)
     let book = DownloadBook(
       source: work.source, work: work.workId, title: work.title, media: work.media,
       domain: work.contentDomain ?? "", cover: detail.cover,
