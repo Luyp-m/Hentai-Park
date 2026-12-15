@@ -413,7 +413,12 @@ extension ProgressSession {
           case .queueChanged:
             // 只限制下一次派发；已经运行的任务保留启动时的额度。
             admission = try await readLimits()
-            for id in try await pendingWorks() where !failed.contains(id) && scheduled.insert(id).inserted {
+            let latestPending = try await pendingWorks()
+            let pendingIDs = Set(latestPending)
+            // Drop paused or deleted tasks that have not been dispatched yet.
+            for id in remaining where !pendingIDs.contains(id) { scheduled.remove(id) }
+            remaining = remaining.filter { pendingIDs.contains($0) }[...]
+            for id in latestPending where !failed.contains(id) && scheduled.insert(id).inserted {
               remaining.append(id)
             }
             if let first=await scheduling().0, let index=remaining.firstIndex(of:first) {
