@@ -37,6 +37,10 @@ import ParkCore
   let selection: Int
   let tr: (String) -> String
   let select: (Int?) -> Void
+  @State private var zoom: CGFloat = 1
+  @State private var baseZoom: CGFloat = 1
+  @State private var pan: CGSize = .zero
+  @State private var basePan: CGSize = .zero
   private var media: [Int] { blocks.indices.filter { blocks[$0].isMedia } }
 
   var body: some View {
@@ -60,10 +64,15 @@ import ParkCore
             }.tag(index)
           }
         }.tabViewStyle(.page(indexDisplayMode: .never))
+          .onChange(of: selection) { _ in resetZoom() }
       #else
         content(selection)
       #endif
     }
+  }
+
+  private func resetZoom() {
+    zoom = 1; baseZoom = 1; pan = .zero; basePan = .zero
   }
 
   @ViewBuilder private func content(_ index: Int) -> some View {
@@ -71,6 +80,28 @@ import ParkCore
     case .image(let address):
       ArticlePicture(session: session, library: library, site: site, address: address,
         title: work.title, maximum: 4096, tr: tr).id(index)
+        #if os(iOS)
+        .scaleEffect(zoom).offset(pan)
+        .onTapGesture(count: 2) {
+          if zoom > 1 { resetZoom() } else { zoom = 2; baseZoom = 2 }
+        }
+        .simultaneousGesture(MagnificationGesture().onChanged { value in
+          zoom = min(4, max(1, baseZoom * value))
+        }.onEnded { _ in
+          baseZoom = zoom
+          if zoom <= 1 { resetZoom() }
+        })
+        .simultaneousGesture(DragGesture(minimumDistance: 18).onChanged { drag in
+          if zoom > 1 {
+            let limit = 130 * (zoom - 1)
+            pan = CGSize(width: min(limit, max(-limit, basePan.width + drag.translation.width)),
+                         height: min(limit, max(-limit, basePan.height + drag.translation.height)))
+          }
+        }.onEnded { drag in
+          if zoom > 1 { basePan = pan }
+          else if drag.translation.height > 125 && drag.translation.height > 2 * abs(drag.translation.width) { select(nil) }
+        })
+        #endif
     case .video(let id, _):
       MovieReader(key: ChapterKey(source: site, workId: work.id, chapterId: id),
         title: work.title, incognito: true, showBack: false, tr: tr, back: { select(nil) },

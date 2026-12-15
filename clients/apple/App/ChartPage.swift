@@ -16,17 +16,14 @@ import SwiftUI
 
   var body: some View {
     VStack(alignment: .leading) {
-      HStack {
-        Button(tr("返回"), action: back)
-        Text(tr("排行榜")).font(.headline)
-      }.padding(.horizontal)
+      ParkHeader(title: tr("排行榜"), backTitle: tr("返回"), back: back) { EmptyView() }
       if let error {
         Text(tr(error)).padding(.horizontal)
         Button(tr("重试")) { attempt += 1 }.padding(.horizontal)
       } else if let charts, charts.isEmpty { Text(tr("暂无可用排行榜")).padding() }
       else if let charts, let active, let settings, let library = InstalledSources.library {
-        ScrollView(.horizontal) {
-          HStack {
+        ParkFilterStrip {
+          Group {
             choice(categoryName(active.category), charts.map(\.category), categoryName) { select(settings.board(in: charts, category: $0)) }
             let rows = charts.filter { $0.category == active.category }
             choice(sectionName(active.section), rows.map(\.section), sectionName) { select(settings.board(in: charts, category: active.category, section: $0)) }
@@ -37,17 +34,19 @@ import SwiftUI
                 Button(boardLabel(board)) { select(board) }
               }
             }
-          }.disabled(busy).padding(.horizontal)
+          }.disabled(busy)
         }
         ChartResults(session: session, library: library, chart: active, charts: charts,
                      locale: locale, incognito: incognito, tr: tr, settings: settings) { self.settings = $0 }
           .id(active.id)
       } else { ProgressView().padding() }
     }.task(id: attempt) {
+      guard charts == nil else { return }
       do {
         guard let library = InstalledSources.library else { throw SiteReadError.malformed }
+        async let preferences = session.chartSettings()
         let boards = try await session.charts(library, locale: locale)
-        let saved = try await session.chartSettings()
+        let saved = try await preferences
         try Task.checkCancellation()
         charts = boards; settings = saved; active = saved.board(in: boards); error = nil
       } catch { if !Task.isCancelled { self.error = siteMessage(error) } }
@@ -109,14 +108,48 @@ import SwiftUI
   @State private var work: String?
   @State private var info: SiteWork?
   @State private var filters = false
+  @Environment(\.parkStack) private var nativeBar
+  @State private var deliveredRevision: Int?
   @State private var configuring = false
   @State private var committing = false
 
   var body: some View {
-    Group {
+    ParkDrill(presented: original != nil || search != nil || work != nil || info != nil,
+              pop: { original = nil; search = nil; work = nil; info = nil },
+              destinationTitle: search == nil ? tr("详情") : tr("搜索")) {
+      List {
+        if !chart.metric.isEmpty { Text(chart.metric) }
+        HStack {
+          if let definitions, !definitions.isEmpty { Button(tr("筛选")) { filters = true } }
+          Spacer()
+          Button { configuring = true } label: { Label(tr("排行榜配置"), systemImage: "slider.horizontal.3") }
+        }.buttonStyle(.borderless)
+        ForEach(rows) { row in
+          VStack(alignment: .leading, spacing: 6) {
+            HStack {
+              if let rank = row.rankingPosition { Text(String(rank)).font(.headline.monospacedDigit()).foregroundColor(.accentColor)
+                .frame(minWidth: 32, minHeight: 32).background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 9)) }
+              if let own = chart.workID(for: row) { Button(row.title) { work = own } }
+              else if chart.kind == "seller" { Text(row.title) }
+              else { Button(row.title) { search = row.rankingKeyword } }
+            }.font(.headline).buttonStyle(.plain)
+            if chart.kind == "work" && !candidates.isEmpty { Button(tr("详情")) { info = row }.buttonStyle(.borderless) }
+            if let url = row.rankingLink {
+              if chart.owns(url) {
+                Button(tr("打开原站")) { originalReady = false; originalFailed = false; original = url }.buttonStyle(.borderless)
+              } else { Link(tr("打开原站"), destination: url).buttonStyle(.borderless) }
+            }
+          }
+        }
+        if let error { Text(tr(error)); Button(tr("重试")) { revision += 1 } }
+        else if loading { ProgressView() }
+        else if more { Button(tr("加载更多")) { revision += 1 } }
+        else if rows.isEmpty { Text(tr("暂无内容")) }
+      }
+    } next: {
       if let original {
         VStack {
-          Button(tr("返回")) { self.original = nil }
+          if !nativeBar { Button(tr("返回")) { self.original = nil } }
           IsolatedSitePage(policy: .confirmation(original), originalSite: incognito ? nil : chart.site.key,
                            ready: $originalReady, failed: $originalFailed)
           if originalFailed { Text(tr("站点加载失败，请重试")) }
@@ -132,40 +165,16 @@ import SwiftUI
         ChartInformation(session: session, library: library, chart: chart, row: info, sites: candidates,
                          preferred: settings.detailSources?[chart.category], locale: locale,
                          incognito: incognito, tr: tr) { self.info = nil }
-      } else {
-        List {
-          if !chart.metric.isEmpty { Text(chart.metric) }
-          if let definitions, !definitions.isEmpty { Button(tr("筛选")) { filters = true } }
-          Button(tr("排行榜配置")) { configuring = true }
-          ForEach(rows) { row in
-            VStack(alignment: .leading, spacing: 6) {
-              HStack {
-                if let rank = row.rankingPosition { Text(String(rank)).monospacedDigit() }
-                if let own = chart.workID(for: row) { Button(row.title) { work = own } }
-                else if chart.kind == "seller" { Text(row.title) }
-                else { Button(row.title) { search = row.rankingKeyword } }
-              }
-              if chart.kind == "work" && !candidates.isEmpty { Button(tr("详情")) { info = row }.buttonStyle(.borderless) }
-              if let url = row.rankingLink {
-                if chart.owns(url) {
-                  Button(tr("打开原站")) { originalReady = false; originalFailed = false; original = url }.buttonStyle(.borderless)
-                } else { Link(tr("打开原站"), destination: url).buttonStyle(.borderless) }
-              }
-            }
-          }
-          if let error { Text(tr(error)); Button(tr("重试")) { revision += 1 } }
-          else if loading { ProgressView() }
-          else if more { Button(tr("加载更多")) { revision += 1 } }
-          else if rows.isEmpty { Text(tr("暂无内容")) }
-        }
       }
     }.task(id: revision) {
+      guard deliveredRevision != revision else { return }
       loading = true; error = nil
       defer { if !Task.isCancelled { loading = false } }
       do {
         if definitions == nil {
+          async let available = session.searchScope(library, category: chart.category)
           candidates = try await session.chartDetailSites(library, chart: chart, charts: charts)
-          searchSites = try await session.searchScope(library, category: chart.category).sites
+          searchSites = try await available.sites
           let defs = try await prompt.perform { try await session.chartOptions(library, chart: chart, confirmation: $0) }
           let resolved = settings.values(for: chart, definitions: defs)
           if settings.selected != chart.id || settings.options?[chart.id] != resolved {
@@ -180,6 +189,7 @@ import SwiftUI
         try Task.checkCancellation()
         var ids = Set(rows.map(\.id))
         rows.append(contentsOf: result.items.filter { ids.insert($0.id).inserted })
+        deliveredRevision = revision
         cursor = result.cursor; more = result.hasNext; offset += result.receivedCount; page += 1
       } catch { if !Task.isCancelled { self.error = siteMessage(error) } }
     }.siteConfirmation(prompt, tr: tr)
@@ -190,13 +200,17 @@ import SwiftUI
       }
     }
     .sheet(isPresented: $configuring) {
-      VStack(alignment: .leading) {
-        Text(tr("排行榜配置")).font(.headline)
+      VStack(alignment: .leading, spacing: 0) {
+        ParkSheetTitle(title: tr("排行榜配置"), closeLabel: tr("完成")) { configuring = false }.padding(.horizontal)
+        Form {
+        Section {
         Menu(tr("详情站点")) {
           Button(tr("源站优先")) { configure(detail: "") }
           ForEach(candidates) { site in Button(site.name ?? site.key) { configure(detail: site.key) } }
         }
         Text(candidates.first { $0.key == settings.detailSources?[chart.category] }?.name ?? tr("源站优先"))
+        }
+        Section {
         Menu(tr("搜索站点")) {
           Button(tr("全部")) { configure(search: "") }
           Button(tr("域首选项")) { configure(search: "preferred") }
@@ -205,8 +219,9 @@ import SwiftUI
         let chosen = settings.searchSources?[chart.category]
         Text(searchSites.first { $0.key == chosen }?.name ?? tr(chosen == "preferred" ? "域首选项" : "全部"))
         if let error { Text(tr(error)) }
-        Button(tr("返回")) { configuring = false }
-      }.padding().disabled(committing)
+        }
+        }
+      }.padding(.top).disabled(committing).interactiveDismissDisabled(committing).parkSheet(compact: true)
     }
   }
 
@@ -291,7 +306,8 @@ import SwiftUI
   }
 
   var body: some View {
-    VStack {
+    VStack(spacing: 0) {
+      ParkSheetTitle(title: tr("筛选"), closeLabel: tr("取消")) { dismiss() }.padding(.horizontal)
       List {
         ForEach(definitions) { option in
           let label = localize(option.label ?? option.key)
@@ -332,8 +348,11 @@ import SwiftUI
         if !shared.isEmpty { Section(header: Text(tr("通用筛选"))) { commonFields(shared) } }
       }
       if failed { Text(tr("保存失败，请重试")) }
+      Divider()
       HStack {
-        Button(tr("取消")) { dismiss() }
+        Button(tr("取消")) { dismiss() }.frame(minHeight: 44)
+        Spacer()
+        if busy { ProgressView() }
         Button(tr("应用")) {
           busy = true
           Task {
@@ -353,9 +372,9 @@ import SwiftUI
               try await apply(next, limits); dismiss()
             } catch { failed = true }
           }
-        }
-      }
-    }.padding().disabled(busy).interactiveDismissDisabled(busy)
+        }.buttonStyle(.borderedProminent).controlSize(.large)
+      }.padding(.horizontal).padding(.vertical, 8)
+    }.padding(.top).disabled(busy).interactiveDismissDisabled(busy).parkSheet()
   }
 }
 

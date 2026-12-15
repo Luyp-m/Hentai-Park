@@ -10,6 +10,7 @@ import SwiftUI
   @Environment(\.dismiss) private var dismiss
   @EnvironmentObject private var queue: DownloadQueue
   @State private var selected: Set<String>
+  @State private var chapterQuery = ""
   @State private var pickingLine = false
   @State private var grant: VideoLines?
   @State private var options: [VideoLine] = []
@@ -46,7 +47,8 @@ import SwiftUI
         Button(tr(selected.count == work.chapters.count ? "取消全选" : "全选")) {
           selected = selected.count == work.chapters.count ? [] : Set(work.chapters.map(\.id))
         }
-        List(work.chapters, id: \.id) { row in
+        ParkLocalSearch(text: $chapterQuery, prompt: tr("搜索章节"), tr: tr)
+        List(work.chapters.filter { chapterQuery.isEmpty || $0.title.localizedCaseInsensitiveContains(chapterQuery) }, id: \.id) { row in
           Toggle(row.title, isOn: Binding(get: { selected.contains(row.id) }, set: { checked in
             if checked { selected.insert(row.id) } else { selected.remove(row.id) }
           }))
@@ -59,11 +61,11 @@ import SwiftUI
         if !pickingLine {
           Button(tr(work.media == "video" ? "选择下载线路" : "开始下载")) {
             if work.media == "video" { pickingLine = true } else { save(index: nil) }
-          }.disabled(chapters.isEmpty)
+          }.buttonStyle(.borderedProminent).disabled(chapters.isEmpty)
         }
       }
     }
-    .padding().disabled(saving).interactiveDismissDisabled(saving)
+    .padding().disabled(saving).interactiveDismissDisabled(saving).parkSheet(compact: work.chapters.count == 1)
     .task(id: pickingLine ? retry : -1) {
       guard pickingLine, let episode = chapters.first?.id else { return }
       grant = nil
@@ -104,6 +106,8 @@ import SwiftUI
   let canDownload: Bool
   let open: (OfflineChapter) -> Void
   @State private var descending = false
+  @State private var filter = ""
+  @State private var hasReadState = false
   @State private var editing = false
   @State private var selected = Set<String>()
   @State private var readIDs = Set<String>()
@@ -120,17 +124,30 @@ import SwiftUI
     if !work.chapters.isEmpty {
       LazyVStack(alignment: .leading, spacing: 8) {
         HStack {
+          Text(tr(work.media == "video" ? "选集" : "章节")).font(.headline)
+          Spacer()
           Button(tr(descending ? "倒序" : "正序")) { descending.toggle() }
           Button(tr("管理章节")) { choose([]) }
-        }
+        }.font(.subheadline).buttonStyle(.bordered).buttonBorderShape(.capsule)
         if loadFailed { Button(tr("重试")) { revision += 1 } }
-        ForEach(rows, id: \.id) { row in
+        if work.chapters.count > 8 {
+          ParkLocalSearch(text: $filter, prompt: tr("搜索章节"), tr: tr)
+        }
+        ForEach(rows.filter { filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter) }, id: \.id) { row in
           Button { open(row) } label: {
             HStack {
-              Text(row.title)
-              if readIDs.contains(row.id) { Image(systemName: "checkmark").accessibilityLabel(tr("已读")) }
-            }
-          }.contextMenu {
+              Text(row.title).foregroundColor(readIDs.contains(row.id) ? .secondary : .primary)
+              Spacer()
+              if readIDs.contains(row.id) {
+                Image(systemName: "checkmark.circle.fill").foregroundColor(.accentColor).accessibilityLabel(tr("已读"))
+              } else {
+                Image(systemName: work.media == "video" ? "play.circle" : "chevron.forward")
+                  .foregroundColor(.secondary).accessibilityHidden(true)
+              }
+            }.padding(.horizontal, 14).frame(minHeight: 48)
+              .background(Color.secondary.opacity(0.075), in: RoundedRectangle(cornerRadius: 12))
+              .contentShape(Rectangle())
+          }.buttonStyle(.plain).contextMenu {
             Button(tr("管理章节")) { choose([row.id]) }
           }
         }
@@ -140,7 +157,7 @@ import SwiftUI
         do {
           let saved = try await session.readChapterIDs(source: work.source, work: work.workId)
           try Task.checkCancellation()
-          readIDs = saved; loadFailed = false
+          readIDs = saved; hasReadState = true; loadFailed = false
         } catch { if !Task.isCancelled { loadFailed = true } }
       }
       .sheet(isPresented: $editing) {
@@ -153,6 +170,19 @@ import SwiftUI
           Button(tr(selected.count == rows.count ? "取消全选" : "全选")) {
             selected = selected.count == rows.count ? [] : Set(rows.map(\.id))
           }
+          HStack {
+            if hasReadState && !loadFailed {
+              Button(tr("未读")) { selected = Set(rows.map(\.id)).subtracting(readIDs) }
+            }
+            if selected.count == 2 {
+              Button(tr("范围")) {
+                let ends = rows.indices.filter { selected.contains(rows[$0].id) }
+                if let first = ends.first, let last = ends.last {
+                  selected = Set(rows[first...last].map(\.id))
+                }
+              }
+            }
+          }.buttonStyle(.bordered)
           List(rows, id: \.id) { row in
             Toggle(row.title, isOn: Binding(get: { selected.contains(row.id) }, set: { checked in
               if checked { selected.insert(row.id) } else { selected.remove(row.id) }
@@ -171,7 +201,7 @@ import SwiftUI
               }.disabled(selected.isEmpty)
             }
             if canDownload {
-              Button(tr("下载")) { downloading = true }.disabled(selected.isEmpty)
+              Button(tr("下载")) { downloading = true }.buttonStyle(.borderedProminent).disabled(selected.isEmpty)
             }
           }
         }
@@ -179,7 +209,7 @@ import SwiftUI
         #if os(macOS)
         .frame(minWidth: 320, minHeight: 300)
         #endif
-        .disabled(saving).interactiveDismissDisabled(saving)
+        .disabled(saving).interactiveDismissDisabled(saving).parkSheet()
         .sheet(isPresented: $downloading) {
           SiteDownload(session: session, library: library, detail: detail, work: work, tr: tr, initialSelection: selected)
         }

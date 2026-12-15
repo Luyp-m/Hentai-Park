@@ -36,14 +36,13 @@ import ParkCore
         }).id(active)
     } else {
       VStack(alignment: .leading) {
-        Button(tr("返回"), action: back).padding(.horizontal)
-        Text(folder?.name ?? work.title).font(.headline).padding(.horizontal)
+        ParkHeader(title: folder?.name ?? work.title, backTitle: tr("返回"), back: back) { EmptyView() }
         List {
           ForEach(listing?.entries ?? []) { node in
             if node.type == "directory" {
-              Button(node.name) { child = node }
+              Button { child = node } label: { Label(node.name, systemImage: "folder.fill") }
             } else if node.playable {
-              Button(node.name) {
+              Button {
                 guard let listing, !selecting else { return }
                 selecting = true
                 Task {
@@ -53,9 +52,9 @@ import ParkCore
                       track: node.id, incognito: incognito)
                   } catch { if !Task.isCancelled { problem = "保存失败，请重试" } }
                 }
-              }.disabled(selecting)
+              } label: { Label(node.name, systemImage: "play.circle") }.disabled(selecting)
             } else if node.type == "subtitle" {
-              Button(node.name) { attachment = node }
+              Button { attachment = node } label: { Label(node.name, systemImage: "captions.bubble") }
             } else { Text(node.name) }
           }
           if loading { ProgressView() }

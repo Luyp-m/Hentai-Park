@@ -73,7 +73,7 @@ import UIKit
   }
   var body: some View {
     VStack(alignment: .leading) {
-      Button(tr("返回"), action: back)
+      ParkHeader(title: tr("查看游戏资源"), backTitle: tr("返回"), back: back) { EmptyView() }.environment(\.parkStack, false)
       List {
         Text(work.title).font(.headline)
         if let list {
@@ -81,7 +81,7 @@ import UIKit
           ForEach(list.entries) { resource in
             Section(header: Text(resource.title.isEmpty ? resource.id : resource.title)) {
               let metadata = ([resource.version,resource.size] + resource.platforms + resource.languages).filter { !$0.isEmpty }
-              if !metadata.isEmpty { Text(metadata.joined(separator: " · ")) }
+              if !metadata.isEmpty { Text(metadata.joined(separator: " · ")).font(.subheadline).foregroundColor(.secondary) }
               Text(tr(resource.testStatus == "tested" ? "原站标记已测试" : resource.testStatus == "untested" ? "未测试" : "未提供测试状态"))
               if !resource.notes.isEmpty { Text(resource.notes).textSelection(.enabled) }
               if resource.expired { Text(tr("已失效")) }
@@ -237,12 +237,19 @@ import UIKit
   @State private var busy=false
   @State private var failed=false
   @State private var copied=false
+  @State private var rate = DownloadRate()
   var body: some View {
     VStack(alignment:.leading,spacing:6) {
       Text(row.item.title ?? row.item.id).font(.headline)
       Text(row.filename).textSelection(.enabled)
       Text(tr(row.missing ? "本地文件已被删除" : ["queued":"等待下载","running":"下载中","paused":"已暂停","failed":"下载失败","done":"下载完成"][row.status] ?? "下载失败"))
-      if row.active, let total=row.total, total>0 { ProgressView(value:Double(min(total,row.bytes ?? 0)),total:Double(total)) }
+      if row.active || (row.bytes ?? 0) > 0 {
+        let bytes = row.bytes ?? 0
+        let total = row.total.flatMap { $0 > 0 ? $0 : nil }
+        TransferReadout(fraction: total.map { Double(min($0, bytes)) / Double($0) },
+          bytes: bytes, total: total, speed: rate.speed, active: row.status == "running", tr: tr)
+          .onChange(of: bytes) { n in rate.sample(n, at: ProcessInfo.processInfo.systemUptime) }
+      }
       if let code=row.extractionCode, !code.isEmpty { Text(tr("提取码")+" · "+code).textSelection(.enabled) }
       if let password=row.archivePassword, !password.isEmpty { Text(tr("解压密码")+" · "+password).textSelection(.enabled) }
       if row.active { Button(tr("取消下载")) { change("pause") } }

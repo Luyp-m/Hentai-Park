@@ -17,6 +17,26 @@ import UniformTypeIdentifiers
   private var foreground = true
   private var requested = false
   private var worker: Task<Void, Never>?
+  private(set) var failures: [LibraryWorkID: String] = [:]
+
+  func transfer(_ id: LibraryWorkID) async -> TransferSnapshot? {
+    await session?.currentTransfer(id)
+  }
+
+  private func recordFailure(_ id: LibraryWorkID, _ reason: SourceFailure?) {
+    if failures.count >= 128 { failures.removeAll() }
+    switch reason {
+    case .Network: failures[id] = "网络连接失败"
+    case .Timeout: failures[id] = "下载超时"
+    case .Storage: failures[id] = "下载存储错误"
+    case .LoginRequired: failures[id] = "需要登录"
+    case .Configuration: failures[id] = "站点设置无效"
+    case .ConfirmationRequired: failures[id] = "需要确认访问"
+    case .Parse: failures[id] = "站点返回了无效结果"
+    case .Unavailable, .Unsupported: failures[id] = "下载资源不可用"
+    default: failures[id] = nil
+    }
+  }
   private var queueChanges: AsyncStream<Void>.Continuation?
   private var session: ProgressSession?
   private var gameGrants: [[String]: GameLinks] = [:]
@@ -157,9 +177,25 @@ import UniformTypeIdentifiers
       do {
         let opened = try await ProgressSession.openApplicationLibrary()
         session = opened
+        // Only publish changes in ownership, not every chunk of each transfer.
+        let monitor = Task { @MainActor in
+          var last = Set<LibraryWorkID>()
+          while !Task.isCancelled {
+            do { try await Task.sleep(nanoseconds: 850_000_000) } catch { return }
+            let running = await opened.runningTransferIDs()
+            guard !Task.isCancelled else { return }
+            if running != last {
+              last = running
+              revision += 1
+            }
+          }
+        }
+        defer { monitor.cancel() }
         try await opened.processDownloads(library, wifi: wifi, gameGrant: { key in
           await self.takeGameGrant(key)
-        }, observeQueue: { await self.changesWhileDownloading() }) {
+        }, observeQueue: { await self.changesWhileDownloading() }, reportFailure: { id, error in
+          await self.recordFailure(id, error)
+        }) {
           await self.downloadChanged()
         }
       } catch { if !Task.isCancelled { failed = true } }
@@ -187,6 +223,10 @@ import UniformTypeIdentifiers
 }
 
 @MainActor final class DownloadSelection: ObservableObject {
+  @Published var query = ""
+  func matches(_ work: LibraryWork) -> Bool {
+    query.isEmpty || work.title.localizedCaseInsensitiveContains(query) || work.source.localizedCaseInsensitiveContains(query)
+  }
   @Published var status: Int32?
   @Published var kind: String?
   @Published private var siteKinds: [String: String] = [:]
@@ -195,7 +235,7 @@ import UniformTypeIdentifiers
 
   func rows(_ works: [LibraryWork]) -> [LibraryWork] {
     works.filter { work in
-      work.downloaded && !work.invalidDownload && (status == nil || work.downloadStatus == status)
+      matches(work) && work.downloaded && !work.invalidDownload && (status == nil || work.downloadStatus == status)
         && (kind == nil || kind == (work.itemKind ?? siteKinds[work.source]))
     }
   }
@@ -292,6 +332,11 @@ import UniformTypeIdentifiers
 
   var body: some View {
     Section {
+      #if os(iOS)
+      FolderUsage(session: session, tr: tr)
+      #endif
+      ParkLocalSearch(text: $selection.query, prompt: tr("搜索"), tr: tr)
+        .onChange(of: selection.query) { _ in selection.finish() }
       Picker(tr("媒体类型"), selection: $selection.kind) {
         Text(tr("全部")).tag(nil as String?)
         ForEach([("comic", "漫画"), ("video", "视频"), ("voice", "音声"), ("novel", "小说"), ("tavern", "酒馆"),
@@ -299,10 +344,11 @@ import UniformTypeIdentifiers
           Text(tr(label)).tag(Optional(kind))
         }
       }.pickerStyle(.menu).onChange(of: selection.kind) { _ in selection.finish() }
+      let counts = Dictionary(grouping: allWorks.filter { $0.downloaded || $0.invalidDownload }, by: { $0.invalidDownload ? Int32(4) : $0.downloadStatus ?? -1 }).mapValues { $0.count }
       Picker(tr("下载状态"), selection: $selection.status) {
         Text(tr("全部")).tag(nil as Int32?)
         ForEach(Array(["等待下载", "下载中", "已暂停", "下载完成", "下载失败"].enumerated()), id: \.offset) { pair in
-          Text(tr(pair.element)).tag(Optional(Int32(pair.offset)))
+          Text(tr(pair.element) + " · " + String(counts[Int32(pair.offset), default: 0])).tag(Optional(Int32(pair.offset)))
         }
       }.pickerStyle(.menu).onChange(of: selection.status) { _ in selection.finish() }
       if selection.selecting {
@@ -315,14 +361,15 @@ import UniformTypeIdentifiers
         Button(tr("取消")) { selection.finish(); failed = false }
       } else {
         Button(tr("批量选择")) { selection.selecting = true }.disabled(works.isEmpty)
+        DisclosureGroup(tr("管理")) {
         queueButton(resume: false, selected: false)
         queueButton(resume: true, selected: false)
-        Button(tr("下载并发设置")) { showLimits = true }
+        ParkLink(title: tr("下载并发设置"), symbol: "slider.horizontal.3", tone: .indigo) { showLimits = true }
           .sheet(isPresented: $showLimits) {
             DownloadLimitSettings(session: session, tr: tr, changed: queue.refresh)
           }
-        Button(tr("导出文件"), action: showExports)
-        Button(tr("导入本地漫画")) { showImport = true }
+        ParkLink(title: tr("导出文件"), symbol: "square.and.arrow.up", tone: .blue, action: showExports)
+        ParkLink(title: tr("导入本地漫画"), symbol: "square.and.arrow.down", tone: .teal) { showImport = true }
           .fileImporter(isPresented: $showImport, allowedContentTypes: [.zip, UTType(filenameExtension: "cbz") ?? .archive]) { result in
             switch result {
             case .failure(let error):
@@ -343,6 +390,7 @@ import UniformTypeIdentifiers
           }
         if let importMessage { Text(tr(importMessage)) }
         Button(tr("管理分类"), action: manageCategories)
+        }
       }
       if failed { Text(tr("操作失败，请重试")) }
       if catalogFailed {
@@ -559,7 +607,7 @@ import UniformTypeIdentifiers
       } else { ProgressView() }
       Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
     }
-    .padding().disabled(saving).interactiveDismissDisabled(saving)
+    .padding().disabled(saving).interactiveDismissDisabled(saving).parkSheet(compact: true)
     #if os(macOS)
     .frame(minWidth: 320, minHeight: 260)
     #endif
@@ -609,7 +657,7 @@ import UniformTypeIdentifiers
     #if os(macOS)
     .frame(minWidth: 320, minHeight: 260)
     #endif
-    .padding().disabled(working).interactiveDismissDisabled(working)
+    .padding().disabled(working).interactiveDismissDisabled(working).parkSheet()
     .alert(tr("删除下载？"), isPresented: $confirming) {
       Button(tr("取消"), role: .cancel) {}
       Button(tr("删除"), role: .destructive) {
@@ -676,6 +724,7 @@ import UniformTypeIdentifiers
       }
       HStack {
         Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+        Spacer()
         Button(tr("确定")) {
           guard let groups, !saving else { return }
           let original = Set(groups.filter(\.selected).map(\.id))
@@ -691,10 +740,10 @@ import UniformTypeIdentifiers
             }
             catch { failed = true }
           }
-        }.keyboardShortcut(.defaultAction).disabled(groups?.isEmpty != false)
+        }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(groups?.isEmpty != false)
       }
     }
-    .padding().disabled(saving).interactiveDismissDisabled(saving)
+    .padding().disabled(saving).interactiveDismissDisabled(saving).parkSheet(compact: true)
     .task(id: reload) {
       do {
         let rows = try await session.downloadCategories(work)
@@ -725,7 +774,8 @@ import UniformTypeIdentifiers
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(tr("下载并发设置")).font(.headline)
+      ParkSheetTitle(title: tr("下载并发设置"), closeLabel: tr("完成")) { dismiss() }.disabled(saving)
+      Form {
       if values.isEmpty && !failed { ProgressView() }
       ForEach(DownloadLimit.allCases, id: \.self) { limit in
         if let current = values[limit] {
@@ -750,9 +800,9 @@ import UniformTypeIdentifiers
         Text(tr("操作失败，请重试"))
         Button(tr("重试")) { reload += 1 }
       }
-      Button(tr("完成")) { dismiss() }.disabled(saving)
+      }
     }
-    .padding()
+    .padding(.top).padding(.horizontal).parkSheet(compact: true)
     .interactiveDismissDisabled(saving)
     .task(id: reload) {
       do { values = try await session.downloadLimits(); failed = false }
@@ -959,3 +1009,258 @@ import UniformTypeIdentifiers
     }
   }
 }
+
+struct DownloadSummary: View {
+  let work: LibraryWork
+  let tr: (String) -> String
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(work.title).font(.headline).foregroundColor(.primary)
+      HStack {
+        Text(work.source).lineLimit(1)
+        if let status = work.downloadStatus, (0...4).contains(status) {
+          let label = ["等待下载", "下载中", "已暂停", "下载完成", "下载失败"][Int(status)]
+          Label(tr(label), systemImage: ["clock", "arrow.down.circle", "pause.circle", "checkmark.circle", "exclamationmark.triangle"][Int(status)])
+            .foregroundColor(status == 4 ? Color.red : status == 3 ? Color.green : Color.accentColor)
+        }
+      }.font(.caption.weight(.medium)).foregroundColor(.secondary)
+    }.padding(.vertical, 4)
+  }
+}
+
+
+// Count the current chapter only once, even if its final snapshot overlaps a database update.
+struct DownloadStats {
+  let fraction: Double?
+  let bytes: UInt64
+  let complete: Int
+  let count: Int
+  let current: TransferSnapshot?
+  init(info: DownloadRowInfo, transfer: TransferSnapshot?) {
+    let finished = Set(info.completed)
+    count = info.chapters.count
+    complete = info.chapters.filter { finished.contains($0.id) }.count
+    let live = transfer.flatMap { t in
+      !finished.contains(t.chapter) && info.chapters.contains(where: { $0.id == t.chapter }) ? t : nil
+    }
+    current = live
+    bytes = info.bytes.addingReportingOverflow(live?.written ?? 0).overflow ? UInt64.max : info.bytes + (live?.written ?? 0)
+    if info.status == 3 { fraction = 1 }
+    else if count == 0 || (count == 1 && (live?.expected ?? 0) == 0) { fraction = nil }
+    else {
+      let part = live.map { $0.expected > 0 ? min(1, Double($0.units) / Double($0.expected)) : 0 } ?? 0
+      fraction = min(0.999, (Double(complete) + part) / Double(count))
+    }
+  }
+}
+
+struct DownloadRate {
+  private var baseline: (time: Double, bytes: UInt64)?
+  private var lastChange = 0.0
+  private(set) var speed: Double?
+  mutating func sample(_ bytes: UInt64, at time: Double) {
+    guard let old = baseline, bytes >= old.bytes, time >= old.time else {
+      baseline = (time, bytes); lastChange = time; speed = nil; return
+    }
+    if bytes == old.bytes {
+      if time - lastChange >= 4 { speed = nil }
+      return
+    }
+    let elapsed = time - old.time
+    guard elapsed >= 0.65 else { return }
+    let raw = Double(bytes - old.bytes) / elapsed
+    speed = speed.map { $0 * 0.6 + raw * 0.4 } ?? raw
+    baseline = (time, bytes)
+    lastChange = time
+  }
+}
+
+struct TransferReadout: View {
+  let fraction: Double?
+  let bytes: UInt64
+  let total: UInt64?
+  let speed: Double?
+  let active: Bool
+  let tr: (String) -> String
+
+  private func size(_ n: UInt64) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: n), countStyle: .file)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        if let fraction {
+          ProgressView(value: fraction).progressViewStyle(.linear)
+          Text("\(Int(fraction * 100))%").font(.subheadline.bold())
+        } else if active {
+          ProgressView().progressViewStyle(.linear)
+        }
+      }
+      if bytes > 0 || total != nil {
+        Text(size(bytes) + (total.map { " / " + size($0) } ?? ""))
+      }
+      if active, let speed, speed.isFinite, speed >= 1 {
+        HStack {
+          Text(size(UInt64(min(speed, 1e18))) + "/s").foregroundColor(.accentColor)
+          if let total, total > bytes {
+            let seconds = Double(total - bytes) / speed
+            if seconds < 86400 {
+              Text(tr("预计剩余") + " " + Self.duration(seconds))
+            }
+          }
+        }
+      }
+    }.font(.caption).monospacedDigit().foregroundColor(.secondary)
+  }
+  private static func duration(_ seconds: Double) -> String {
+    let format = DateComponentsFormatter()
+    format.allowedUnits = [.hour, .minute, .second]
+    format.maximumUnitCount = 2
+    format.unitsStyle = .abbreviated
+    return format.string(from: ceil(seconds)) ?? ""
+  }
+}
+
+@MainActor struct WorkDownloadProgress: View {
+  let work: LibraryWork
+  let session: ProgressSession
+  let tr: (String) -> String
+  @EnvironmentObject private var queue: DownloadQueue
+  @Environment(\.scenePhase) private var phase
+  @State private var info: DownloadRowInfo?
+  @State private var stats: DownloadStats?
+  @State private var rate = DownloadRate()
+  @State private var showing = false
+  @State private var failed = false
+  @State private var retry = 0
+  private struct Refresh: Equatable {
+    let id: LibraryWorkID
+    let revision: Int
+    let retry: Int
+    let foreground: Bool
+  }
+
+  private func probe() async {
+    guard phase == .active else { return }
+    failed = false
+    do {
+      var previous: String?
+      var ticks = 0
+      var record = try await session.downloadInfo(work)
+      while !Task.isCancelled {
+        let running = record.status == 0 || record.status == 1
+        let live = running ? await queue.transfer(work.libraryID) : nil
+        if ticks > 0 && (previous != live?.chapter || ticks % 4 == 0) {
+          record = try await session.downloadInfo(work)
+        }
+        try Task.checkCancellation()
+        let value = DownloadStats(info: record, transfer: live)
+        if previous != live?.chapter || live == nil { rate = DownloadRate() }
+        if let live { rate.sample(live.written, at: ProcessInfo.processInfo.systemUptime) }
+        previous = live?.chapter
+        if info != record { info = record }
+        stats = value
+        if record.status != 0 && record.status != 1 { return }
+        ticks += 1
+        try await Task.sleep(nanoseconds: live == nil ? 1_200_000_000 : 750_000_000)
+      }
+    } catch { if !Task.isCancelled { failed = true } }
+  }
+
+  @ViewBuilder private var meter: some View {
+    if let info, let stats {
+      let live = stats.current
+      let active = info.status == 1 || live != nil
+      VStack(alignment: .leading, spacing: 6) {
+        if let live, let chapter = info.chapters.first(where: { $0.id == live.chapter }) {
+          Text(chapter.title).font(.subheadline).lineLimit(2)
+        }
+        TransferReadout(fraction: stats.fraction, bytes: stats.bytes,
+          total: live.flatMap { stats.count == 1 && $0.direct && $0.expected > 0 ? $0.expected : nil },
+          speed: rate.speed, active: active, tr: tr)
+        if let live, !live.direct, live.expected > 0 {
+          Label("\(live.units) / \(live.expected)", systemImage: work.media == "comic" ? "photo.stack" : "film")
+            .font(.caption.monospacedDigit())
+        }
+        if info.status == 4, let key = queue.failures[work.libraryID] {
+          Text(tr(key)).foregroundColor(.red).font(.caption)
+        }
+        HStack {
+          Text(tr(work.media == "video" ? "选集" : "章节") + "  \(stats.complete) / \(stats.count)")
+          Spacer()
+          Text(tr("下载详情"))
+          Image(systemName: "chevron.forward")
+        }.font(.caption.weight(.medium)).foregroundColor(.accentColor)
+      }.padding(.vertical, 6).contentShape(Rectangle())
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading) {
+      if failed { Button(tr("重试")) { retry += 1 }.buttonStyle(.borderless) }
+      else if info != nil {
+        Button { showing = true } label: { meter }.buttonStyle(.plain)
+          .sheet(isPresented: $showing) {
+            VStack(spacing: 10) {
+              ParkSheetTitle(title: tr("下载详情"), closeLabel: tr("完成")) { showing = false }
+              Text(work.title).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+              if let info, let stats {
+                TransferReadout(fraction: stats.fraction, bytes: stats.bytes,
+                  total: stats.current.flatMap { stats.count == 1 && $0.direct && $0.expected > 0 ? $0.expected : nil },
+                  speed: rate.speed, active: info.status == 1 || stats.current != nil, tr: tr)
+              }
+              let done = Set(info?.completed ?? [])
+              let chapters = info?.chapters ?? []
+              let failedChapter = info?.status == 4 ? chapters.first(where: { !done.contains($0.id) })?.id : nil
+              if info?.status == 4, let key = queue.failures[work.libraryID] {
+                Text(tr(key)).font(.callout).foregroundColor(.red)
+              }
+              List(chapters, id: \.id) { chapter in
+                let complete = done.contains(chapter.id)
+                let current = stats?.current?.chapter == chapter.id
+                let state = complete ? "下载完成" : current ? "下载中" : info?.status == 2 ? "已暂停" :
+                  failedChapter == chapter.id ? "下载失败" : "等待下载"
+                VStack(alignment: .leading, spacing: 5) {
+                  Text(chapter.title)
+                  Text(tr(state)).font(.caption).foregroundColor(complete ? Color.green : current ? Color.accentColor : .secondary)
+                }
+              }.parkList()
+            }.padding().parkSheet()
+          }
+      } else { ProgressView() }
+    }.task(id: Refresh(id: work.libraryID, revision: queue.revision, retry: retry, foreground: phase == .active)) {
+      await probe()
+    }
+  }
+}
+
+#if os(iOS)
+@MainActor private struct FolderUsage: View {
+  let session: ProgressSession
+  let tr: (String) -> String
+  @State private var bytes: Int64?
+  @State private var refresh = 0
+  @State private var reading = false
+  @State private var failed = false
+  var body: some View {
+    Button { refresh += 1 } label: {
+      HStack {
+        Label(tr("下载目录占用"), systemImage: "internaldrive")
+        Spacer()
+        if reading { ProgressView() }
+        else if failed { Text(tr("重试")) }
+        else if let bytes { Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) }
+        Image(systemName: "arrow.clockwise").foregroundColor(.accentColor)
+      }.font(.subheadline).frame(minHeight: 40)
+    }.buttonStyle(.plain).disabled(reading).task(id: refresh) {
+      reading = true
+      defer { reading = false }
+      do {
+        bytes = try await session.downloadFolderBytes()
+        failed = false
+      } catch { if !Task.isCancelled { failed = true } }
+    }
+  }
+}
+#endif

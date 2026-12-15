@@ -75,7 +75,7 @@ extension View {
         visit: visit, tr: tr,
         finish: { replay, reviewed in prompt.finish(visit.id, replay: replay, reviewed: reviewed) }
       )
-      .opacity(obscured ? 0 : 1).accessibilityHidden(obscured)
+      .parkSheet().opacity(obscured ? 0 : 1).accessibilityHidden(obscured)
     }.onChange(of: obscured) { hidden in
       if hidden, let visit = prompt.visit { prompt.finish(visit.id, replay: false) }
     }
@@ -140,8 +140,22 @@ extension View {
       }
       rows.append(fields.joined(separator: "; "))
     }
-    let userAgent = try await view.evaluateJavaScript("navigator.userAgent", in: nil, in: .defaultClient)
-    guard let userAgent = userAgent as? String, self.view === view, !view.isLoading, view.url == url, read.canReadAgain()
+    let userAgent: String = try await withCheckedThrowingContinuation { continuation in
+      view.evaluateJavaScript("navigator.userAgent", in: nil, in: .defaultClient) { result in
+        switch result {
+        case .success(let value):
+          guard let agent = value as? String, !agent.isEmpty else {
+            continuation.resume(throwing: SiteReadError.malformed)
+            return
+          }
+          continuation.resume(returning: agent)
+        case .failure(let error):
+          continuation.resume(throwing: error)
+        }
+      }
+    }
+    try Task.checkCancellation()
+    guard self.view === view, !view.isLoading, view.url == url, read.canReadAgain()
     else { throw SiteReadError.malformed }
     try session.finishVerification(address: url.absoluteString, cookies: rows, userAgent: userAgent)
   }

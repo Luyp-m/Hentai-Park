@@ -13,6 +13,7 @@ import WebKit
   var originalSite: String? = nil
   var verification: VerificationWindow? = nil
   var controls: GamePageControls? = nil
+  var browser: ParkBrowserHandle? = nil
   var suspended = false
   @Binding var ready: Bool
   @Binding var failed: Bool
@@ -23,7 +24,12 @@ import WebKit
     }
   }
   #if os(iOS)
-    func makeUIView(context: Context) -> WKWebView { context.coordinator.open() }
+    func makeUIView(context: Context) -> WKWebView {
+      let web = context.coordinator.open()
+      browser?.view = web
+      web.allowsBackForwardNavigationGestures = browser != nil
+      return web
+    }
     func updateUIView(_ view: WKWebView, context: Context) {
       context.coordinator.setSuspended(suspended, view)
     }
@@ -31,7 +37,11 @@ import WebKit
       coordinator.close(view)
     }
   #else
-    func makeNSView(context: Context) -> WKWebView { context.coordinator.open() }
+    func makeNSView(context: Context) -> WKWebView {
+      let web = context.coordinator.open()
+      browser?.view = web
+      return web
+    }
     func updateNSView(_ view: WKWebView, context: Context) {
       context.coordinator.setSuspended(suspended, view)
     }
@@ -182,5 +192,44 @@ import WebKit
       controls?.detach(view)
       state(false, true)
     }
+  }
+}
+
+@MainActor final class ParkBrowserHandle: ObservableObject {
+  weak var view: WKWebView?
+}
+
+@MainActor struct ParkOriginalPage: View {
+  let url: URL
+  let site: String?
+  let tr: (String) -> String
+  @StateObject private var handle = ParkBrowserHandle()
+  @State private var ready = false
+  @State private var failed = false
+  @State private var retry = 0
+  @Environment(\.dismiss) private var dismiss
+  var body: some View {
+    VStack(spacing: 8) {
+      HStack {
+        Button(tr("返回")) { dismiss() }
+        Spacer()
+        Text(url.host ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
+        Spacer()
+        Link(tr("在浏览器中打开"), destination: url).font(.callout)
+      }.padding(.horizontal)
+      if failed {
+        Text(tr("站点加载失败，请重试"))
+        Button(tr("重试")) { failed = false; ready = false; retry += 1 }
+      } else if !ready { ProgressView() }
+      IsolatedSitePage(policy: .confirmation(url), originalSite: site, browser: handle,
+                       ready: $ready, failed: $failed).id(retry)
+      HStack {
+        Button { handle.view?.goBack() } label: { Image(systemName: "chevron.backward") }.accessibilityLabel(Text(tr("返回")))
+        Spacer()
+        Button { handle.view?.goForward() } label: { Image(systemName: "chevron.forward") }.accessibilityLabel(Text(tr("下一页")))
+        Spacer()
+        Button { handle.view?.reload() } label: { Image(systemName: "arrow.clockwise") }.accessibilityLabel(Text(tr("刷新")))
+      }.padding(.horizontal, 32).frame(minHeight: 44).buttonStyle(.bordered)
+    }.padding(.vertical)
   }
 }

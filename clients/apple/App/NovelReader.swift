@@ -17,7 +17,7 @@ private struct ChapterMatch: Identifiable {
     guard !term.isEmpty else { return [] }
     var offset = 0
     var found: [ChapterMatch] = []
-    while offset < body.length && found.count < 500 {
+    while !Task.isCancelled && offset < body.length && found.count < 500 {
       let range = body.range(of: term, options: [.literal, .caseInsensitive],
                              range: NSRange(location: offset, length: body.length - offset))
       guard range.location != NSNotFound, range.length > 0 else { break }
@@ -188,6 +188,11 @@ private enum NovelNotePanel: String, Identifiable {
   @ScaledMetric(relativeTo: .body) private var fontScale: CGFloat = 1
   @State private var searchingChapter = false
   @State private var query = ""
+  nonisolated private static func searchText(_ term: String, _ body: String) async -> [ChapterMatch] {
+    ChapterMatch.find(term, in: body as NSString)
+  }
+  @State private var hits: [ChapterMatch] = []
+  @State private var completedQuery: String?
   @State private var notePanel: NovelNotePanel?
   @State private var error: NovelFailure?
   @State private var retry = 0
@@ -215,8 +220,8 @@ private enum NovelNotePanel: String, Identifiable {
   var body: some View {
     VStack(alignment: .leading) {
       HStack {
-        if showBack { Button(tr("返回"), action: back) }
-        Text(document.flatMap { $0.title.isEmpty ? nil : $0.title } ?? title).lineLimit(2)
+        if showBack { ParkBack(title: tr("返回"), action: back) }
+        Text(document.flatMap { $0.title.isEmpty ? nil : $0.title } ?? title).font(.headline).lineLimit(2)
         Spacer()
         if let document, view != nil {
           Menu(tr("阅读设置")) {
@@ -260,7 +265,7 @@ private enum NovelNotePanel: String, Identifiable {
             Button(tr("停止朗读")) { speech.stop() }
           }.disabled(pending != nil)
         }
-      }
+      }.parkToolbar()
       if let error {
         HStack {
           Text(tr(error.message))
@@ -352,8 +357,8 @@ private enum NovelNotePanel: String, Identifiable {
     #endif
     .sheet(isPresented: $showingDirectory) {
       VStack(alignment: .leading, spacing: 12) {
-        Text(tr("章节目录")).font(.headline)
-        TextField(tr("搜索章节"), text: $chapterFilter)
+        ParkSheetTitle(title: tr("章节目录"), closeLabel: tr("取消")) { showingDirectory = false }
+        ParkLocalSearch(text: $chapterFilter, prompt: tr("搜索章节"), tr: tr)
         Toggle(tr("倒序"), isOn: $descending)
         let matches = work.chapters.filter { chapterFilter.isEmpty || $0.title.localizedCaseInsensitiveContains(chapterFilter) }
         if matches.isEmpty { Text(tr("没有结果")).foregroundStyle(.secondary) }
@@ -365,27 +370,39 @@ private enum NovelNotePanel: String, Identifiable {
             }
           }
         }
-        Button(tr("取消")) { showingDirectory = false }.keyboardShortcut(.cancelAction)
-      }.padding()
+      }.padding().parkSheet()
       #if os(macOS)
         .frame(minWidth: 360, minHeight: 320)
       #endif
     }
     .sheet(isPresented: $searchingChapter) {
       VStack(alignment: .leading, spacing: 12) {
-        Text(tr("本章搜索")).font(.headline)
-        TextField(tr("搜索正文"), text: $query).textFieldStyle(.roundedBorder)
-        let matches = ChapterMatch.find(query, in: (document?.text ?? "") as NSString)
-        if !query.isEmpty && matches.isEmpty { Text(tr("没有结果")).foregroundStyle(.secondary) }
+        ParkSheetTitle(title: tr("本章搜索"), closeLabel: tr("取消")) { searchingChapter = false }
+        ParkLocalSearch(text: $query, prompt: tr("搜索正文"), tr: tr)
+          .task(id: query) {
+            completedQuery = nil
+            hits = []
+            let term = query
+            guard !term.isEmpty else { return }
+            do {
+              try await Task.sleep(nanoseconds: 180_000_000)
+              let body = document?.text ?? ""
+              let result = await Self.searchText(term, body)
+              try Task.checkCancellation()
+              guard term == query else { return }
+              hits = result
+              completedQuery = term
+            } catch {}
+          }
+        let matches = completedQuery == query ? hits : []
+        if !query.isEmpty && completedQuery == query && matches.isEmpty { Text(tr("没有结果")).foregroundStyle(.secondary) }
         List(matches) { hit in
           Button(hit.excerpt) {
             searchingChapter = false
             jump(Int32(clamping: hit.id))
           }
         }
-        Button(tr("取消")) { searchingChapter = false }
-          .keyboardShortcut(.cancelAction)
-      }.padding()
+      }.padding().parkSheet()
       #if os(macOS)
         .frame(minWidth: 360, minHeight: 320)
       #endif

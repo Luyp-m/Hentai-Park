@@ -174,6 +174,47 @@ extension ProgressSession {
     }
   }
 
+  public func runningTransferIDs() -> Set<LibraryWorkID> {
+    Set(downloadRequests.keys.filter { currentTransfer($0) != nil })
+  }
+
+  public func currentTransfer(_ id: LibraryWorkID) -> TransferSnapshot? {
+    guard let requests = downloadRequests[id] else { return nil }
+    for request in requests.values {
+      if let snapshot = request.transferSnapshot() { return snapshot }
+    }
+    return nil
+  }
+
+  public func downloadInfo(_ work: LibraryWork) async throws -> DownloadRowInfo {
+    guard work.downloaded && !work.invalidDownload else { throw SiteReadError.malformed }
+    return try await run { store, _ in try store.downloadRowInfo(source: work.source, work: work.workId) }
+  }
+
+  #if os(iOS)
+  public func downloadFolderBytes() async throws -> Int64 {
+    let root = directory.appendingPathComponent("downloads", isDirectory: true)
+    return try await run { _, request in
+      let files = FileManager.default
+      guard files.fileExists(atPath: root.path) else { return 0 }
+      let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileAllocatedSizeKey]
+      var failed = false
+      guard let entries = files.enumerator(at: root, includingPropertiesForKeys: Array(keys),
+          errorHandler: { _, _ in failed = true; return false }) else { throw SiteReadError.malformed }
+      var size: Int64 = 0
+      for case let url as URL in entries {
+        try Task.checkCancellation()
+        let values = try url.resourceValues(forKeys: keys)
+        if values.isSymbolicLink != true && values.isRegularFile == true {
+          size += Int64(values.fileAllocatedSize ?? 0)
+        }
+      }
+      guard !failed else { throw SiteReadError.malformed }
+      return size
+    }
+  }
+  #endif
+
   public func videoDownloadInfo(_ work: LibraryWork) async throws -> DownloadRowInfo {
     guard work.media == "video", work.downloaded else { throw SiteReadError.malformed }
     return try await run { store, _ in try store.downloadRowInfo(source: work.source, work: work.workId) }
@@ -268,6 +309,7 @@ extension ProgressSession {
   public func processDownloads(
     _ library: SourceLibrary, wifi: Bool, gameGrant: @escaping @Sendable ([String]) async -> GameLinks? = { _ in nil },
     observeQueue: (@Sendable () async -> AsyncStream<Void>)? = nil,
+    reportFailure: @escaping @Sendable (LibraryWorkID, SourceFailure?) async -> Void = { _, _ in },
     changed: @escaping @Sendable () async -> Void
   ) async throws {
     typealias Limits = (sites: UInt32, works: UInt32, pages: UInt32)
@@ -327,7 +369,10 @@ extension ProgressSession {
               let done = try await self.download(library, id: id, sites: limits.sites, works: limits.works, pages: limits.pages)
               return .finished(id, done)
             } catch where Task.isCancelled { throw CancellationError() }
-            catch { return .finished(id, nil) }
+            catch {
+              await reportFailure(id, error as? SourceFailure)
+              return .finished(id, nil)
+            }
           }
         }
         func listen() {

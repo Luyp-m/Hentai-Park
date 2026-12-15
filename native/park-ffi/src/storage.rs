@@ -7,8 +7,18 @@ use tokio_util::sync::CancellationToken;
 
 type Result<T> = std::result::Result<T, StorageError>;
 
+#[derive(Clone, Default, uniffi::Record)]
+pub struct TransferSnapshot {
+    pub chapter: String,
+    pub written: u64,
+    pub units: u64,
+    pub expected: u64,
+    pub direct: bool,
+}
+
 #[derive(uniffi::Object, Default)]
 pub struct Request {
+    pub(crate) transfer: std::sync::Mutex<Option<TransferSnapshot>>,
     pub(crate) cancelled: CancellationToken,
 }
 
@@ -17,6 +27,9 @@ impl Request {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+    pub fn transfer_snapshot(&self) -> Option<TransferSnapshot> {
+        self.transfer.lock().ok()?.clone()
     }
     pub fn cancel(&self) {
         self.cancelled.cancel();

@@ -13,6 +13,7 @@ private struct TavernTarget: Identifiable {
     let incognito: Bool
     let tr: (String) -> String
     let back: () -> Void
+    @State private var query = ""
     @State private var entries: [TavernEntry]?
     @State private var failed = false
     @State private var revision = 0
@@ -20,9 +21,7 @@ private struct TavernTarget: Identifiable {
 
     var body: some View {
         VStack(alignment: .leading) {
-            HStack {
-                Button(tr("返回"), action: back)
-                Spacer()
+            ParkHeader(title: tr("角色卡与世界书"), backTitle: tr("返回"), back: back) {
                 Menu(tr("新建")) {
                     ForEach(["character", "lorebook"], id: \.self) { kind in
                         Button(tr(kind == "character" ? "角色卡" : "世界书")) {
@@ -30,15 +29,16 @@ private struct TavernTarget: Identifiable {
                         }
                     }
                 }
-            }.padding(.horizontal)
+            }
+            ParkLocalSearch(text: $query, prompt: tr("搜索"), tr: tr).padding(.horizontal)
             if failed {
                 Button(tr("重试")) { revision += 1 }.padding()
             } else if let entries {
                 List {
                     ForEach(["character", "lorebook"], id: \.self) { kind in
                         Section(tr(kind == "character" ? "角色卡" : "世界书")) {
-                            ForEach(entries.filter { $0.kind == kind }, id: \.id) { row in
-                                Button(row.title) { target = TavernTarget(uid: row.id, kind: kind) }
+                            ForEach(entries.filter { $0.kind == kind && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }, id: \.id) { row in
+                                Button { target = TavernTarget(uid: row.id, kind: kind) } label: { Label(row.title, systemImage: kind == "character" ? "person.crop.square" : "books.vertical") }.buttonStyle(.plain)
                             }
                         }
                     }

@@ -60,6 +60,7 @@ public struct InstalledSite: Identifiable, Sendable {
   public let name: String?
   public let category: String?
   public let mediaType: String?
+  public let homepage: URL?
   public let entryFeed: Feed?
   public let search: Bool?
   public let detail: Bool
@@ -97,6 +98,11 @@ public struct InstalledSite: Identifiable, Sendable {
     name = site["name"] as? String
     category = site["category"] as? String
     mediaType = site["type"] as? String
+    homepage = (site["homepage"] as? String).flatMap { value -> URL? in
+      guard let url = URL(string: value), url.scheme?.lowercased() == "https",
+            url.host?.isEmpty == false, url.user == nil, url.password == nil else { return nil }
+      return url
+    }
     search = site["search"] as? Bool
     detail = site["detail"] as? Bool == true
     comments = site["comments"] as? Bool == true

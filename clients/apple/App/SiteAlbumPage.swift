@@ -41,13 +41,10 @@ import SwiftUI
 
     var body: some View {
         VStack(alignment: .leading) {
-            HStack {
-                Button(tr("返回"), action: close).keyboardShortcut(.cancelAction)
-                Text((site.name ?? site.key) + " · " + tr("相册")).font(.headline)
-                Spacer()
+            ParkHeader(title: (site.name ?? site.key) + " · " + tr("相册"), backTitle: tr("返回"), back: close) {
                 Button(tr("刷新")) { fetch(reset: true) }.keyboardShortcut("r", modifiers: .command)
             }
-            HStack {
+            ParkFilterStrip {
                 Picker(tr("媒体类型"), selection: $media) {
                     Text(tr("全部")).tag("all"); Text(tr("照片")).tag("image"); Text(tr("视频")).tag("video")
                 }.pickerStyle(.menu)
@@ -72,7 +69,7 @@ import SwiftUI
                     ForEach(album.entries) { entry in
                         let attachments = matching(entry)
                         if !attachments.isEmpty {
-                            Button(entry.title) { selected = entry }
+                            Button(entry.title) { selected = entry }.buttonStyle(.plain).font(.headline)
                             if let date = entry.date { Text(date, style: .date).font(.caption) }
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 16)), count: columns)) {
                                 ForEach(collapsed ? Array(attachments.prefix(1)) : attachments) { attachment in
@@ -160,9 +157,9 @@ import SwiftUI
             HStack {
                 Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(tr("确定")) { apply(start...end) }.disabled(start > end).keyboardShortcut(.defaultAction)
+                Button(tr("确定")) { apply(start...end) }.disabled(start > end).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
             }
-        }.padding()
+        }.padding().parkSheet(compact: true)
     }
 }
 
@@ -217,9 +214,11 @@ import SwiftUI
                 } else { Label(tr(attachment.kind == "video" ? "视频" : "照片"), systemImage: attachment.kind == "video" ? "film" : "photo") }
             }.accessibilityLabel(Text(title + " · " + attachment.id))
             if failure { Button(tr("重试")) { attempt += 1 } }
-        }.task(id: attempt) {
+        }.task(id: blurCovers ? nil : attempt) {
             failure = false
+            guard !blurCovers else { pixels = nil; return }
             do {
+                try await Task.sleep(nanoseconds: 90_000_000)
                 if let asset = try await session.albumThumbnail(library, site: site, media: attachment) {
                     let image = try await decodedPage(asset, maxSize: 512)
                     try Task.checkCancellation()

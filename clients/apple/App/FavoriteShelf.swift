@@ -6,7 +6,7 @@ private extension View {
         #if os(macOS)
         self.frame(minWidth: 360, minHeight: 300)
         #else
-        self
+        self.parkSheet()
         #endif
     }
 }
@@ -26,12 +26,9 @@ private extension View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            HStack {
-                Button(tr("返回"), action: back)
-                Text(tr("管理分类")).font(.headline)
-                Spacer()
-                Button(tr("新建分类")) { edit(nil) }.disabled(rows == nil)
-            }.padding()
+            ParkHeader(title: tr("管理分类"), backTitle: tr("返回"), back: back) {
+                Button { edit(nil) } label: { Label(tr("新建分类"), systemImage: "plus") }.disabled(rows == nil)
+            }
             if let message { Text(tr(message)).padding(.horizontal) }
             if let rows {
                 if rows.isEmpty {
@@ -285,9 +282,12 @@ private extension View {
                 (!display.libraryFilterUnread || (info(work)?.unread ?? 0) > 0) &&
                 (!display.libraryFilterDownloaded || info(work)?.downloaded == true)
         }.sorted { a, b in
+            if sort != "title" {
+                let left = rank(a), right = rank(b)
+                if left != right { return ascending ? left < right : left > right }
+            }
             let titles = a.title.localizedStandardCompare(b.title)
             if sort == "title", titles != .orderedSame { return ascending ? titles == .orderedAscending : titles == .orderedDescending }
-            if sort != "title", rank(a) != rank(b) { return ascending ? rank(a) < rank(b) : rank(a) > rank(b) }
             if titles != .orderedSame { return titles == .orderedAscending }
             return (a.source, a.workId) < (b.source, b.workId)
         }
@@ -306,16 +306,17 @@ private extension View {
     let tr: (String) -> String
     let details: (LibraryWork) -> Void
     let open: (LibraryWork, String) -> Void
+    @Environment(\.blurCovers) private var privateCovers
     @State private var expanded: LibraryWorkID?
 
     var body: some View {
-        let textOnly = works.allSatisfy { $0.media == "novel" && (options.stats[$0.source + ":" + $0.workId]?.cover ?? "").isEmpty }
+        let textOnly = privateCovers || works.allSatisfy { $0.media == "novel" && (options.stats[$0.source + ":" + $0.workId]?.cover ?? "").isEmpty }
         let count = options.display.gridColumns
         let columns = textOnly ? [GridItem(.flexible())] : count == 0
-            ? [GridItem(.adaptive(minimum: 128))]
+            ? [GridItem(.adaptive(minimum: 140), spacing: 14, alignment: .topLeading)]
             : Array(repeating: GridItem(.flexible(minimum: 30), alignment: .topLeading), count: count)
         if options.grid {
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) { entries }
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 20) { entries }
         } else {
             entries
         }
@@ -338,24 +339,28 @@ private extension View {
                     } label: {
                         if options.grid {
                             VStack(alignment: .leading, spacing: 4) {
-                                if let cover = info?.cover, !cover.isEmpty {
+                                if !privateCovers, let cover = info?.cover, !cover.isEmpty {
                                     ShelfCover(session: session, source: work.source, address: cover)
+                                } else if !privateCovers, work.media != "novel" {
+                                    RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.09))
+                                        .aspectRatio(0.75, contentMode: .fit)
+                                        .overlay(Image(systemName: ParkStyle.symbol(work.media)).font(.title).foregroundColor(.accentColor))
                                 }
-                                title(work, selected: selected)
+                                title(work, selected: selected).font(.subheadline.weight(.semibold)).padding(.top, 4)
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         } else {
                             HStack {
-                                if let cover = info?.cover, !cover.isEmpty {
+                                if !privateCovers, let cover = info?.cover, !cover.isEmpty {
                                     ShelfCover(session: session, source: work.source, address: cover)
-                                        .frame(width: 44, height: 56)
+                                        .frame(width: 60, height: 80)
                                 }
                                 title(work, selected: selected)
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }
-                    }.buttonStyle(.borderless).accessibilityLabel(Text(work.title))
+                    }.buttonStyle(.plain).accessibilityLabel(Text(work.title))
                         .accessibilityAddTraits(selected ? [.isSelected] : [])
                         .disabled(!options.selecting && localOnly && !canOpenLocal)
-                    if options.display.badgeSource { Text(work.source).font(.caption) }
+                    if options.display.badgeSource { Text(work.source).font(.caption).foregroundColor(.secondary) }
                     if options.display.badgeUnread, let info, !info.oneShot, info.unread > 0 {
                         Text(tr("未读") + " " + String(info.unread)).font(.caption)
                     }
@@ -382,29 +387,94 @@ private extension View {
     }
 }
 
-@MainActor private struct ShelfCover: View {
+extension Notification.Name {
+    static let parkPreviewReset = Notification.Name("park.preview.reset")
+}
+
+// One store per library window. Only decoded thumbnails and the first six entries
+// live here. Neither signed URLs nor image data are persisted by this store.
+@MainActor final class ParkPreviewStore: ObservableObject {
+    @Published private(set) var generation = UUID()
+    @Published var feedRevision = 0
+    private let images = NSCache<NSArray, CGImage>()
+    private final class Preview {
+        let items: [SiteWork]
+        let expiry = ProcessInfo.processInfo.systemUptime + 180
+        init(_ items: [SiteWork]) { self.items = items }
+    }
+    private let pages = NSCache<NSArray, Preview>()
+
+    init() {
+        images.totalCostLimit = 40 * 1024 * 1024
+        images.countLimit = 160
+        pages.countLimit = 64
+    }
+
+    func reset() {
+        images.removeAllObjects()
+        pages.removeAllObjects()
+        generation = UUID()
+    }
+
+    func page(_ key: [String]) -> [SiteWork]? {
+        guard let cached = pages.object(forKey: key as NSArray),
+              cached.expiry > ProcessInfo.processInfo.systemUptime else { return nil }
+        return cached.items
+    }
+    func remember(_ items: [SiteWork], key: [String]) {
+        pages.setObject(Preview(Array(items.prefix(6))), forKey: key as NSArray)
+    }
+
+    func image(_ key: [String]) -> CGImage? {
+        images.object(forKey: key as NSArray)
+    }
+    func thumbnail(_ key: [String], session: ProgressSession, source: String,
+                   address: String, generation token: UUID) async throws -> CGImage {
+        if let existing = image(key) { return existing }
+        try await Task.sleep(nanoseconds: 90_000_000)
+        guard generation == token, let library = InstalledSources.library else { throw CancellationError() }
+        if let existing = image(key) { return existing }
+        let asset = try await session.siteImage(library, site: source, address: address)
+        try Task.checkCancellation()
+        let decoded = try await decodedPage(asset, maxSize: 360)
+        try Task.checkCancellation()
+        guard generation == token else { throw CancellationError() }
+        images.setObject(decoded, forKey: key as NSArray, cost: decoded.bytesPerRow * decoded.height)
+        return decoded
+    }
+}
+
+@MainActor struct ShelfCover: View {
     let session: ProgressSession
     let source: String
     let address: String
+    @EnvironmentObject private var previews: ParkPreviewStore
     @Environment(\.blurCovers) private var blurCovers
-    @State private var pixels: CGImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var loaded: (key: [String], image: CGImage)?
 
     var body: some View {
-        Group {
-            if let pixels {
-                Image(decorative: pixels, scale: 1).resizable().scaledToFit().blur(radius: blurCovers ? 14 : 0)
-            } else { Image(systemName: "book.closed").foregroundColor(.secondary) }
-        }.frame(maxWidth: .infinity, maxHeight: 150).accessibilityHidden(true)
-            .task(id: address) {
-                pixels = nil
-                guard let library = InstalledSources.library else { return }
+        let token = previews.generation
+        let key = [token.uuidString, source, address]
+        let pixels = loaded?.key == key ? loaded?.image : previews.image(key)
+        Color.secondary.opacity(0.09).aspectRatio(0.75, contentMode: .fit)
+            .overlay {
+                if !blurCovers, let pixels {
+                    Image(decorative: pixels, scale: 1).resizable().scaledToFill()
+                } else { Image(systemName: "book.closed").foregroundColor(.secondary) }
+            }.clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .accessibilityHidden(true)
+            .task(id: blurCovers ? [] : key) {
+                guard !blurCovers else { loaded = nil; return }
+                if let hit = previews.image(key) { loaded = (key, hit); return }
                 do {
-                    let asset = try await session.siteImage(library, site: source, address: address)
-                    let image = try await decodedPage(asset, maxSize: 360)
+                    let image = try await previews.thumbnail(key, session: session, source: source,
+                                                             address: address, generation: token)
                     try Task.checkCancellation()
-                    pixels = image
+                    guard previews.generation == token else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { loaded = (key, image) }
                 } catch { }
-            }
+            }.onDisappear { loaded = nil }
     }
 }
 
@@ -456,26 +526,29 @@ private extension View {
             } else {
                 if searching || !options.term.isEmpty {
                     HStack {
-                        TextField(tr("搜索"), text: $options.term).textFieldStyle(.roundedBorder)
+                        ParkLocalSearch(text: $options.term, prompt: tr("搜索"), tr: tr)
                             .accessibilityIdentifier("shelf-search")
                         Button(tr("取消")) { options.term = ""; searching = false }
                     }
-                } else { action("搜索") { searching = true } }
-                action(options.grid ? "切换为列表" : "切换为网格") {
-                    let next = !options.grid
-                    working = true
-                    Task {
-                        defer { working = false }
-                        do { try await session.setShelfGrid(next); options.grid = next; failed = false }
-                        catch { failed = true }
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 10)], spacing: 10) {
+                    if !searching && options.term.isEmpty { action("搜索") { searching = true } }
+                    action(options.grid ? "切换为列表" : "切换为网格") {
+                        let next = !options.grid
+                        working = true
+                        Task {
+                            defer { working = false }
+                            do { try await session.setShelfGrid(next); options.grid = next; failed = false }
+                            catch { failed = true }
+                        }
                     }
+                    action("筛选与排序") {
+                        draft = options.display; searchDraft = options.term; categoryDraft = options.category
+                        failed = false; panel = .filters
+                    }
+                    action("批量选择") { options.selecting = true }
+                    action("管理分类", manageCategories)
                 }
-                action("筛选与排序") {
-                    draft = options.display; searchDraft = options.term; categoryDraft = options.category
-                    failed = false; panel = .filters
-                }
-                action("批量选择") { options.selecting = true }
-                action("管理分类", manageCategories)
             }
             if failed { Text(tr("保存失败，请重试")).foregroundColor(.secondary) }
             if !outcome.isEmpty { Text(outcome) }
@@ -501,9 +574,16 @@ private extension View {
     }
 
     private func action(_ key: String, _ perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
-            Text(tr(key)).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 6).contentShape(Rectangle())
+        let icons = ["搜索": "magnifyingglass", "筛选与排序": "slider.horizontal.3",
+                     "切换为列表": "list.bullet", "切换为网格": "square.grid.2x2",
+                     "管理分类": "folder", "批量选择": "checkmark.circle"]
+        return Button(action: perform) {
+            HStack(spacing: 7) {
+                if let icon = icons[key] { Image(systemName: icon).accessibilityHidden(true) }
+                Text(tr(key)).font(.subheadline.weight(.medium))
+            }.padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 13))
+                .contentShape(Rectangle())
         }.buttonStyle(.borderless)
     }
 

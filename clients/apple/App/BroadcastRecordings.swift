@@ -73,18 +73,21 @@ import UIKit
       let row = selection.recording
       MovieReader(key: ChapterKey(source: row.source, workId: row.work, chapterId: "_"),
         title: row.title, incognito: true, showBack: true, tr: tr, back: { self.selection = nil },
-        recording: selection)
+        recording: selection, immersive: true)
+        #if os(iOS)
+        .navigationBarHidden(true)
+        #endif
     } else {
       VStack(alignment: .leading) {
-        Button(tr("返回"), action: back).padding(.horizontal)
+        ParkHeader(title: tr("录制分卷"), backTitle: tr("返回"), back: back) { EmptyView() }
         if failed {
           Button(tr("无法读取录制文件") + " · " + tr("重试")) { retry += 1 }
         } else if let rows {
           if rows.isEmpty { Text(tr("暂无内容")).padding() }
           List(rows) { row in
             VStack(alignment: .leading) {
-              Text(row.title)
-              Text(tr(status(row))).foregroundColor(.secondary)
+              Text(row.title).font(.headline)
+              Label(tr(status(row)), systemImage: "waveform").font(.subheadline).foregroundColor(.secondary)
               if recorder.contains(row.libraryID) {
                 Button(tr("停止录制")) { recorder.stop(row.libraryID) }
                   .disabled(recorder.isStopping(row.libraryID))

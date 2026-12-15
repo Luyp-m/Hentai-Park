@@ -398,7 +398,11 @@ fn signature(url: &url::Url, segments: &[&hls::Segment], selection: Option<&Valu
     }
     hash(&Value::Array(values).to_string())
 }
+// Bytes persisted, completed units, total units (zero if unknown), byte-based.
+pub type TransferReport<'a> = &'a (dyn Fn(u64, u64, u64, bool) + Sync);
+
 async fn track(
+    progress: TransferReport<'_>,
     client: &HlsClient,
     url: &url::Url,
     dir: &Path,
@@ -447,6 +451,7 @@ async fn track(
     let mut elapsed = 0.;
     let mut epoch = 0.;
     let mut initialization = None;
+    let mut written = 0u64;
     for (i, seg) in segments.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -480,6 +485,8 @@ async fn track(
                 bytes
             }
         };
+        written = written.saturating_add(bytes.len() as u64);
+        progress(written, (i + 1) as u64, segments.len() as u64, false);
         if seg.discontinuity {
             local.push_str("#EXT-X-DISCONTINUITY\n");
         }
@@ -532,6 +539,7 @@ async fn track(
     file(dir, &partial)
 }
 pub async fn save(
+    progress: TransferReport<'_>,
     transport: Arc<Transport>,
     session: Session,
     line: VideoSource,
@@ -542,15 +550,27 @@ pub async fn save(
     cancel: &CancellationToken,
 ) -> Result<PathBuf> {
     if !line.hls {
-        return direct_file(&transport, &session, &line, dir, name, cancel, false, selection,None).await;
+        let report = |offset: u64, total: Option<u64>| {
+            progress(offset, offset, total.unwrap_or(0), true);
+            Ok(())
+        };
+        return direct_file(&transport, &session, &line, dir, name, cancel, false, selection, Some(&report)).await;
     }
     file(dir, name)?;
     let client = HlsClient::new(transport, session, line)?;
     if let Some(audio) = client.audio_url() {
         let folder = format!("{name}.part.tracks");
         let tracks = subdirectory(dir, &folder)?;
+        let mut base = 0u64;
         for (name, url) in [("video.m3u8", client.video_url()), ("audio.m3u8", audio)] {
-            let part = track(&client, url, &tracks, name, true, selection, cancel).await?;
+            // Separate audio/video playlists have no combined total until both are parsed.
+            let last = std::sync::atomic::AtomicU64::new(0);
+            let report = |bytes, _, _, _| {
+                last.store(bytes, std::sync::atomic::Ordering::Relaxed);
+                progress(base.saturating_add(bytes), 0, 0, false);
+            };
+            let part = track(&report, &client, url, &tracks, name, true, selection, cancel).await?;
+            base = base.saturating_add(last.into_inner());
             io(fs::rename(part, file(&tracks, name)?))?;
         }
         let master=format!("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"{folder}/audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\n{folder}/video.m3u8\n");
@@ -558,5 +578,5 @@ pub async fn save(
         atomic(dir, &output, master.as_bytes())?;
         return file(dir, &output);
     }
-    track(&client, client.video_url(), dir, name, playlist, selection, cancel).await
+    track(progress, &client, client.video_url(), dir, name, playlist, selection, cancel).await
 }

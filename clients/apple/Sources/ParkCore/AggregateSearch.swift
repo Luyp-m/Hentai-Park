@@ -71,16 +71,22 @@ public actor AggregateSearch {
   private var pending: [String]
   private var running: [String: Task<Void, Never>] = [:]
   private var closed = false
+  private var flush: Task<Void, Never>?
+  private var sentFirstHit = false
 
-  public init(session: ProgressSession, library: SourceLibrary, keyword: String, scope: SearchScope) {
+  public init(session: ProgressSession, library: SourceLibrary, keyword: String, scope: SearchScope,
+              resuming previous: [SiteSearchSection] = []) {
     self.session = session
     self.library = library
     self.keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
     referenceDomains = scope.referenceDomains
     let included = self.keyword.isEmpty ? [] : scope.sites.filter { !scope.excluded.contains($0.key) }
     order = included.map(\.key)
-    pending = order
-    rows = Dictionary(uniqueKeysWithValues: included.map { ($0.key, SiteSearchSection(site: $0)) })
+    // Only the current query can supply a snapshot. Resume cancelled pages without refetching completed ones.
+    var restored = Dictionary(uniqueKeysWithValues: included.map { ($0.key, SiteSearchSection(site: $0)) })
+    for row in previous where restored[row.id] != nil { restored[row.id] = row }
+    pending = order.filter { restored[$0]?.busy == true }
+    rows = restored
     let channel = AsyncStream<[SiteSearchSection]>.makeStream(bufferingPolicy: .bufferingNewest(1))
     updates = channel.stream
     publish = channel.continuation
@@ -104,6 +110,8 @@ public actor AggregateSearch {
   public func close() {
     guard !closed else { return }
     closed = true
+    flush?.cancel()
+    flush = nil
     pending.removeAll()
     running.values.forEach { $0.cancel() }
     running.removeAll()
@@ -133,11 +141,28 @@ public actor AggregateSearch {
     row.busy = false
     rows[row.id] = row
     running.removeValue(forKey: row.id)
-    send()
     schedule()
+    // Deliver the first hit and final state immediately. Coalesce bursts from concurrent sites.
+    let firstHit = !sentFirstHit && !row.items.isEmpty
+    if firstHit { sentFirstHit = true }
+    if firstHit || (running.isEmpty && pending.isEmpty) {
+      send()
+    } else if flush == nil {
+      flush = Task { [weak self] in
+        do { try await Task.sleep(nanoseconds: 90_000_000) } catch { return }
+        await self?.flushIfNeeded()
+      }
+    }
+  }
+
+  private func flushIfNeeded() {
+    guard !Task.isCancelled, !closed else { return }
+    send()
   }
 
   private func send() {
+    flush?.cancel()
+    flush = nil
     publish.yield(order.compactMap { rows[$0] })
   }
 }

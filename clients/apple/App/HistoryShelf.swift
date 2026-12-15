@@ -169,6 +169,7 @@ import SwiftUI
     @State private var source: String?
     @State private var sourceDomains = [String: String]()
     @State private var query = ""
+    @State private var loadedRevision: Int?
     @State private var grid = false
     @State private var loading = true
     @State private var failed = false
@@ -228,64 +229,66 @@ import SwiftUI
     }
 
     var body: some View {
-        Group {
+        ParkDrill(presented: target != nil, pop: { target = nil }, destinationTitle: target?.title ?? tr("详情")) {
+            VStack(alignment: .leading, spacing: 12) {
+                ParkHeader(title: tr("浏览历史"), backTitle: tr("返回"), back: {
+                    if selecting { clearSelection() } else { dismiss() }
+                }) {
+                    if selecting {
+                        Button(tr("取消选择"), action: clearSelection)
+                        Button(tr("删除"), role: .destructive) { propose(scoped.filter { selected.contains($0.libraryID) }) }
+                            .disabled(selected.isEmpty)
+                    } else {
+                        Menu(tr("更多")) {
+                            Button(tr("批量选择")) { selecting = true }
+                            Button(tr(grid ? "切换为列表" : "切换为网格")) {
+                                busy = true
+                                Task {
+                                    defer { busy = false }
+                                    do { try await session.setHistoryGrid(!grid); grid.toggle() }
+                                    catch { failed = true }
+                                }
+                            }
+                            Button(tr("清空历史"), role: .destructive) { propose(scoped) }.disabled(scoped.isEmpty)
+                        }
+                    }
+                }
+                ParkFilterStrip {
+                Picker(tr("内容范围"), selection: $scope) {
+                    Text(tr("全部")).tag(Scope.all)
+                    ForEach(appleCategoryOptions.filter { option in
+                        scope == .domain(option.id) || works.contains { domain($0) == option.id }
+                    }) { option in
+                        Text(tr(option.label)).tag(Scope.domain(option.id))
+                    }
+                }.pickerStyle(.menu).onChange(of: scope) { _ in source = nil; clearSelection() }
+                Picker(tr("站点"), selection: $source) {
+                    Text(tr("全部")).tag(String?.none)
+                    ForEach(Array(Set(domainWorks.map(\.source))).sorted(), id: \.self) { key in
+                        Text(key).tag(Optional(key))
+                    }
+                }.pickerStyle(.menu).onChange(of: source) { _ in clearSelection() }
+                }
+                let visible = self.visible
+                ParkLocalSearch(text: $query, prompt: tr("搜索历史"), tr: tr).padding(.horizontal)
+                    .onChange(of: query) { _ in clearSelection() }
+                if failed { Button(tr("操作失败，请重试")) { revision += 1 } }
+                if loading { ProgressView() }
+                else if visible.isEmpty { Text(tr("没有匹配的记录")).foregroundColor(.secondary); Spacer() }
+                else if grid {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), alignment: .leading)], alignment: .leading, spacing: 14) {
+                            ForEach(visible, id: \.libraryID) { work in row(work) }
+                        }
+                    }
+                } else {
+                    historyList(visible)
+                }
+            }.padding()
+        } next: {
             if let work = target {
                 StoredSiteDetails(session: session, source: work.source, workId: work.workId, title: work.title,
                                   locale: locale, incognito: incognito, tr: tr, back: { target = nil })
-            } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Button(tr("返回")) { if selecting { clearSelection() } else { dismiss() } }.keyboardShortcut(.cancelAction)
-                        Text(tr("浏览历史")).font(.headline)
-                        Spacer()
-                        if selecting {
-                            Button(tr("取消选择"), action: clearSelection)
-                            Button(tr("删除"), role: .destructive) { propose(scoped.filter { selected.contains($0.libraryID) }) }
-                                .disabled(selected.isEmpty)
-                        } else {
-                            Menu(tr("更多")) {
-                                Button(tr("批量选择")) { selecting = true }
-                                Button(tr(grid ? "切换为列表" : "切换为网格")) {
-                                    busy = true
-                                    Task {
-                                        defer { busy = false }
-                                        do { try await session.setHistoryGrid(!grid); grid.toggle() }
-                                        catch { failed = true }
-                                    }
-                                }
-                                Button(tr("清空历史"), role: .destructive) { propose(scoped) }.disabled(scoped.isEmpty)
-                            }
-                        }
-                    }
-                    Picker(tr("内容范围"), selection: $scope) {
-                        Text(tr("全部")).tag(Scope.all)
-                        ForEach(appleCategoryOptions.filter { option in
-                            scope == .domain(option.id) || works.contains { domain($0) == option.id }
-                        }) { option in
-                            Text(tr(option.label)).tag(Scope.domain(option.id))
-                        }
-                    }.pickerStyle(.menu).onChange(of: scope) { _ in source = nil; clearSelection() }
-                    Picker(tr("站点"), selection: $source) {
-                        Text(tr("全部")).tag(String?.none)
-                        ForEach(Array(Set(domainWorks.map(\.source))).sorted(), id: \.self) { key in
-                            Text(key).tag(Optional(key))
-                        }
-                    }.pickerStyle(.menu).onChange(of: source) { _ in clearSelection() }
-                    TextField(tr("搜索历史"), text: $query).textFieldStyle(.roundedBorder)
-                        .onChange(of: query) { _ in clearSelection() }
-                    if failed { Button(tr("操作失败，请重试")) { revision += 1 } }
-                    if loading { ProgressView() }
-                    else if visible.isEmpty { Text(tr("没有匹配的记录")).foregroundColor(.secondary); Spacer() }
-                    else if grid {
-                        ScrollView {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), alignment: .leading)], alignment: .leading, spacing: 14) {
-                                ForEach(visible, id: \.libraryID) { work in row(work) }
-                            }
-                        }
-                    } else {
-                        List(visible, id: \.libraryID) { work in row(work) }
-                    }
-                }.padding()
             }
         }
         #if os(macOS)
@@ -296,6 +299,7 @@ import SwiftUI
         .onReceive(NotificationCenter.default.publisher(for: .parkHistoryChanged)) { _ in revision += 1 }
         .task(id: revision) {
             do {
+                guard loadedRevision != revision else { return }
                 let rows = try await session.libraryWorks().filter { $0.historyMs != nil }
                 let layout = try await session.historyGrid()
                 var domains = [String: String]()
@@ -303,7 +307,7 @@ import SwiftUI
                     for site in sites { domains[site.key] = site.category }
                 }
                 try Task.checkCancellation()
-                sourceDomains = domains; works = rows; grid = layout; failed = false
+                loadedRevision = revision; sourceDomains = domains; works = rows; grid = layout; failed = false
                 selected.formIntersection(rows.map(\.libraryID))
             } catch { if !Task.isCancelled { failed = true } }
             if !Task.isCancelled { loading = false }
@@ -324,6 +328,20 @@ import SwiftUI
         }
     }
 
+    private func historyList(_ records: [LibraryWork]) -> some View {
+        let calendar = Calendar.current
+        let days = Dictionary(grouping: records) { work in
+            calendar.startOfDay(for: Date(timeIntervalSince1970: Double(work.historyMs ?? 0) / 1000))
+        }
+        return List {
+            ForEach(days.keys.sorted(by: >), id: \.self) { day in
+                Section(header: Text(day, style: .date)) {
+                    ForEach(days[day] ?? [], id: \.libraryID) { work in row(work) }
+                }
+            }
+        }.parkList().parkDismissKeyboard()
+    }
+
     private func row(_ work: LibraryWork) -> some View {
         Button {
             if selecting { mark(work) } else { target = work }
@@ -331,8 +349,12 @@ import SwiftUI
             HStack {
                 if selecting { Image(systemName: selected.contains(work.libraryID) ? "checkmark.circle.fill" : "circle") }
                 VStack(alignment: .leading) {
-                    Text(work.title)
-                    Text(work.source).font(.caption).foregroundColor(.secondary)
+                    Text(work.title).font(.headline).foregroundColor(.primary)
+                    Text(work.source).font(.caption.weight(.medium)).foregroundColor(.secondary)
+                    if let ms = work.historyMs {
+                        Text(Date(timeIntervalSince1970: Double(ms) / 1000), format: .dateTime.month().day().hour().minute())
+                            .font(.caption).foregroundColor(.secondary)
+                    }
                 }
                 Spacer()
             }.contentShape(Rectangle())

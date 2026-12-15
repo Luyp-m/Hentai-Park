@@ -188,12 +188,19 @@ import ParkCore
 
 private struct ExportedAsset: FileDocument {
   static var readableContentTypes: [UTType] { [.data] }
-  let file: FileWrapper
+  private let data: Data
   init(url: URL) throws {
-    file = FileWrapper(regularFileWithContents: try Data(contentsOf: url, options: .alwaysMapped))
+    data = try Data(contentsOf: url, options: .alwaysMapped)
   }
-  init(configuration: ReadConfiguration) throws { file = configuration.file }
-  func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { file }
+  init(configuration: ReadConfiguration) throws {
+    guard configuration.file.isRegularFile, let contents = configuration.file.regularFileContents else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    data = contents
+  }
+  func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+    FileWrapper(regularFileWithContents: data)
+  }
 }
 
 @MainActor private struct BundleExport: View {

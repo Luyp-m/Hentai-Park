@@ -25,14 +25,11 @@ import SwiftUI
 
   var body: some View {
     VStack(alignment: .leading) {
-      HStack {
-        Button(tr("返回")) {
+      ParkHeader(title: settings?.name ?? site.name ?? site.key, backTitle: tr("返回"), back: {
           if signingIn { signingIn = false; values = [:] }
           else if editing != nil { editing = nil; draft = "" }
           else { dismiss() }
-        }
-        Text(settings?.name ?? site.name ?? site.key).font(.headline)
-      }.padding(.horizontal)
+      }) { EmptyView() }.environment(\.parkStack, false)
       if let error {
         Text(tr(error)).padding(.horizontal)
         if settings == nil { Button(tr("重试")) { attempt += 1 }.padding(.horizontal) }
@@ -43,7 +40,7 @@ import SwiftUI
         else { overview(settings) }
       } else if error == nil { ProgressView().padding() }
       if operation != nil { ProgressView().padding() }
-    }.padding(.vertical).disabled(operation != nil).interactiveDismissDisabled(operation != nil)
+    }.padding(.vertical).parkSheet().disabled(operation != nil).interactiveDismissDisabled(operation != nil)
     #if os(macOS)
     .frame(minWidth: 420, idealWidth: 520, minHeight: 320, idealHeight: 420)
     #endif
@@ -61,7 +58,7 @@ import SwiftUI
       Button(tr("确定"), role: .destructive) {
         perform {
           try await session.signOut(library, source: site.key)
-          account = nil; changed?()
+          account = nil; NotificationCenter.default.post(name: .parkPreviewReset, object: nil); changed?()
         }
       }
     }
@@ -72,10 +69,10 @@ import SwiftUI
       if let form = settings.login {
         Section(header: Text(tr("站点账号"))) {
           if let account, account.loggedIn {
-            Text(account.name.isEmpty ? tr("已登录") : account.name)
+            Label(account.name.isEmpty ? tr("已登录") : account.name, systemImage: "person.crop.circle.badge.checkmark").font(.headline)
             Button(tr("退出登录")) { confirmingSignOut = true }
           } else if !(form.fields ?? []).isEmpty {
-            Button(tr("登录")) { error = nil; values = [:]; signingIn = true }
+            Button(tr("登录")) { error = nil; values = [:]; signingIn = true }.buttonStyle(.borderedProminent)
           }
         }
       }
@@ -124,7 +121,7 @@ import SwiftUI
         perform {
           let result = try await session.signIn(library, source: site.key, values: submitted)
           account = result; signingIn = false
-          if result.loggedIn { changed?(); signedIn?() }
+          if result.loggedIn { NotificationCenter.default.post(name: .parkPreviewReset, object: nil); changed?(); signedIn?() }
         }
       }.disabled(!form.accepts(values))
     }
@@ -155,7 +152,7 @@ import SwiftUI
   private func save(_ option: PluginOption, _ value: PluginOptionValue) {
     perform {
       state = try await session.changeSiteOption(library, source: site.key, key: option.key, value: value)
-      editing = nil; draft = ""; changed?()
+      editing = nil; draft = ""; NotificationCenter.default.post(name: .parkPreviewReset, object: nil); changed?()
     }
   }
 

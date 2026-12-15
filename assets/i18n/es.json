@@ -1,4 +1,11 @@
 {
+  "下载详情": "Detalles de descarga",
+  "预计剩余": "Tiempo restante estimado",
+  "下载目录占用": "Tamaño de la carpeta de descargas",
+  "下载超时": "Tiempo de descarga agotado",
+  "下载资源不可用": "Descarga no disponible",
+  "下载存储错误": "Error de almacenamiento",
+  "原站网页可能直接显示未模糊的图片。": "El sitio original puede mostrar imágenes sin difuminar.",
   "自定义 User-Agent": "User-Agent personalizado",
   "自定义请求头（JSON 对象）": "Cabeceras de solicitud personalizadas (objeto JSON)",
   "导入本站 Cookie（name=value; …）": "Importar cookies del sitio (name=value; …)",
@@ -2152,5 +2159,11 @@
   "更新列表": "Actualizar lista",
   "保存失败": "No se pudo guardar",
   "内容分类": "Clasificación de contenidos",
-  "已读章节": "Capítulos leídos"
+  "已读章节": "Capítulos leídos",
+  "锁定控制栏": "Bloquear controles",
+  "后退 10 秒": "Retroceder 10 segundos",
+  "前进 10 秒": "Avanzar 10 segundos",
+  "画中画": "Imagen dentro de imagen",
+  "视频进度": "Posición del vídeo",
+  "切换画面比例": "Cambiar ajuste de imagen"
 }

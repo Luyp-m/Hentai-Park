@@ -111,8 +111,16 @@ struct ParkApp: App {
     @Published private(set) var failed = false
     @Published private(set) var busy = false
     private var authentication: LAContext?
-    private var copy = try? CopyCatalog(locale: Locale.preferredLanguages.first ?? "en", pluginJson: nil)
-    func tr(_ key: String) -> String { copy?.text(key: key, params: [:]) ?? key }
+    private var labels: [String: String] = [:]
+    private var copy = try? CopyCatalog(locale: Locale.preferredLanguages.first ?? "en", pluginJson: nil) {
+        didSet { labels.removeAll(keepingCapacity: true) }
+    }
+    func tr(_ key: String) -> String {
+        if let value = labels[key] { return value }
+        let value = copy?.text(key: key, params: [:]) ?? key
+        if labels.count < 2048 { labels[key] = value }
+        return value
+    }
     var locale: String { copy?.locale() ?? "en" }
     var colorScheme: ColorScheme? {
         switch privacy?.themeMode { case 1: return .light; case 2: return .dark; default: return nil }
@@ -302,6 +310,9 @@ struct ParkApp: App {
                         || (captured && (settings.secureScreen == true || settings.appLock == true))
                     LibraryWindow(access: access, group: $group, destination: $destination)
                         .environment(\.blurCovers, settings.blurCovers == true)
+                        #if os(iOS)
+                        .environment(\.parkAllowsPicture, settings.secureScreen != true && settings.appLock != true)
+                        #endif
                         .environment(\.autoTranslateContent, settings.autoTranslateContent == true)
                         .environment(\.privacyObscured,hide)
                         .opacity(hide ? 0 : 1).accessibilityHidden(hide).allowsHitTesting(!hide)
@@ -398,6 +409,7 @@ private let librarySections = ["发现", "收藏", "下载", "我的"]
 
 @MainActor
 private final class LibraryModel: ObservableObject {
+    @Published private(set) var gameTransfers = 0
     @Published private(set) var works: [LibraryWork]?
     @Published private(set) var hiddenHistory = Set<LibraryWorkID>()
     @Published private(set) var failed = false
@@ -417,7 +429,11 @@ private final class LibraryModel: ObservableObject {
             }
             let rows = try await opened.libraryWorks()
             let hidden = try await opened.hiddenHistoryIDs(rows)
-            if generation == current && !Task.isCancelled { hiddenHistory = hidden; works = rows }
+            let games = try? await opened.gameDownloads()
+            if generation == current && !Task.isCancelled {
+                gameTransfers = games?.filter(\.active).count ?? 0
+                hiddenHistory = hidden; works = rows
+            }
         } catch {
             if generation == current && !Task.isCancelled { failed = true }
         }
@@ -435,6 +451,8 @@ private final class LibraryModel: ObservableObject {
 private enum LibraryDestination {
     case sites, manageSites, localTavern, search, subscriptions, updates(Int64?), rankings, recordings, settings, categories
     case site(InstalledSite)
+    case preview(InstalledSite, SiteWork)
+    case history(HistoryShelf.Scope)
     case domainSearch(String)
     case references(String, [InstalledSite])
     case work(LibraryWork), chapter(ChapterKey)
@@ -445,7 +463,9 @@ private enum LibraryDestination {
     @EnvironmentObject private var downloads: DownloadQueue
     @StateObject private var model = LibraryModel()
     @StateObject private var shelf = ShelfOptions()
+    @StateObject private var previews = ParkPreviewStore()
     @StateObject private var downloadSelection = DownloadSelection()
+    @State private var pendingDownloadRefresh: Task<Void, Never>?
     @State private var homeRefresh = 0
     @State private var interactionSources = Set<String>()
     @StateObject private var siteDisplayOrder = SiteDisplayOrder()
@@ -512,14 +532,26 @@ private enum LibraryDestination {
                 ComicExportShelf(jobs: downloads.exports, session: session, tr: access.tr)
             }
         }
+        .environmentObject(previews)
+        .onReceive(NotificationCenter.default.publisher(for: .parkPreviewReset)) { _ in previews.reset() }
+        .onChange(of: access.privacy?.incognito) { _ in previews.reset() }
+        .onChange(of: access.privacy?.blurCovers) { _ in previews.reset() }
+        .onChange(of: access.privacy?.proxy) { _ in previews.reset() }
         .task(id: retry) {
             await model.refresh()
             if let session = model.session { await shelf.refresh(session) }
         }
-        .onChange(of: downloads.revision) { _ in retry += 1 }
+        .onChange(of: downloads.revision) { _ in
+            guard pendingDownloadRefresh == nil else { return }
+            pendingDownloadRefresh = Task { @MainActor in
+                do { try await Task.sleep(nanoseconds: 220_000_000) } catch { return }
+                pendingDownloadRefresh = nil
+                retry += 1
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .parkFavoritesChanged)) { _ in retry += 1 }
         .onReceive(NotificationCenter.default.publisher(for: .parkHistoryChanged)) { _ in retry += 1 }
-        .onDisappear { model.close() }
+        .onDisappear { pendingDownloadRefresh?.cancel(); pendingDownloadRefresh = nil; previews.reset(); model.close() }
         #if os(iOS)
         .onAppear { openNotification() }
         .onChange(of: notices.pending) { _ in openNotification() }
@@ -558,10 +590,16 @@ private enum LibraryDestination {
     }
 
     private func choose(_ index: Int) {
-        if index != group { shelf.finishSelection(); downloadSelection.finish(); destination = nil; group = index }
+        if index != group { ParkStyle.feedback(); shelf.finishSelection(); downloadSelection.finish(); destination = nil; group = index }
     }
 
-    private var selection: Binding<Int> { Binding(get: { group }, set: choose) }
+    private var selection: Binding<Int> { Binding(get: { group }, set: { choose($0) }) }
+
+    private var downloadCount: Int {
+        (model.works ?? []).reduce(model.gameTransfers) { count, item in
+            count + (item.downloaded && !item.invalidDownload && (item.downloadStatus == 0 || item.downloadStatus == 1) ? 1 : 0)
+        }
+    }
 
     private func rootLabel(_ index: Int) -> some View {
         Label(access.tr(labels[index]), systemImage: symbols[index])
@@ -573,29 +611,81 @@ private enum LibraryDestination {
         }.pickerStyle(.segmented).labelsHidden().padding()
     }
 
+    private var pageTitle: String {
+        switch destination {
+        case .settings: return access.tr("应用设置")
+        case .sites: return access.tr("全部站点")
+        case .history: return access.tr("浏览历史")
+        case .site(let site), .preview(let site, _): return site.name ?? site.key
+        case .work(let work): return work.title
+        case .search, .domainSearch: return access.tr("搜索")
+        case .references: return access.tr("搜索作品资料")
+        case .rankings: return access.tr("排行榜")
+        case .subscriptions: return access.tr("订阅")
+        case .updates: return access.tr("书库更新")
+        case .categories: return access.tr("管理分类")
+        case .manageSites: return access.tr("站点管理")
+        case .localTavern: return access.tr("角色卡与世界书")
+        case .recordings: return access.tr("录制分卷")
+        case .chapter(let key): return model.works?.first { $0.source == key.source && $0.workId == key.workId }?.title ?? ""
+        case nil: return ""
+        }
+    }
+
     @ViewBuilder private var compact: some View {
         #if os(iOS)
-        NavigationView {
-            ZStack {
-                NavigationLink(isActive: Binding(
-                    get: { destination != nil },
-                    set: { presented in if !presented { leaveChapter() } }
-                )) {
-                    if case .chapter? = destination {
-                        detail(showBack: false)
-                    } else {
-                        detail(showBack: true).navigationBarHidden(true)
-                    }
-                } label: { EmptyView() }
-                .accessibilityHidden(true)
+        if #available(iOS 16, *) {
+            NavigationStack {
                 TabView(selection: selection) {
                     ForEach(labels.indices, id: \.self) { index in
-                        section(index).tabItem { rootLabel(index) }.tag(index)
+                        section(index).tabItem { rootLabel(index) }.badge(index == 2 ? downloadCount : 0).tag(index)
+                    }
+                }
+                .toolbar(destination == nil ? .hidden : .visible, for: .navigationBar)
+                .navigationDestination(isPresented: Binding(
+                    get: { destination != nil },
+                    set: { if !$0 { leaveChapter() } }
+                )) {
+                    switch destination {
+                    case .chapter(let key):
+                        if model.works?.contains(where: { $0.source == key.source && $0.workId == key.workId && $0.media == "video" }) == true {
+                            detail(showBack: true).toolbar(.hidden, for: .navigationBar)
+                        } else {
+                            detail(showBack: false).navigationTitle(pageTitle).toolbar(.visible, for: .navigationBar)
+                                .navigationBarTitleDisplayMode(.inline)
+                        }
+                    default:
+                        detail(showBack: true)
+                            .environment(\.parkStack, true)
+                            .navigationTitle(pageTitle)
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar(.visible, for: .navigationBar)
                     }
                 }
             }
-            .navigationBarHidden(true)
-        }.navigationViewStyle(.stack)
+        } else {
+            NavigationView {
+                ZStack {
+                    NavigationLink(isActive: Binding(
+                        get: { destination != nil },
+                        set: { presented in if !presented { leaveChapter() } }
+                    )) {
+                        if case .chapter? = destination {
+                            detail(showBack: false)
+                        } else {
+                            detail(showBack: true).navigationBarHidden(true)
+                        }
+                    } label: { EmptyView() }
+                    .accessibilityHidden(true)
+                    TabView(selection: selection) {
+                        ForEach(labels.indices, id: \.self) { index in
+                            section(index).tabItem { rootLabel(index) }.badge(index == 2 ? downloadCount : 0).tag(index)
+                        }
+                    }
+                }
+                .navigationBarHidden(true)
+            }.navigationViewStyle(.stack)
+        }
         #else
         if destination != nil { detail(showBack: true) }
         else { VStack(alignment: .leading) { sectionPicker; section(group) } }
@@ -605,29 +695,34 @@ private enum LibraryDestination {
     @ViewBuilder private func section(_ index: Int) -> some View {
         if index == 3 {
             List {
-                Button(access.tr("应用设置")) { destination = .settings }
-                Button(access.tr("站点管理")) { destination = .manageSites }
-                Button(access.tr("角色卡与世界书")) { destination = .localTavern }
+                Text(access.tr(labels[index])).parkHeading()
+                Section {
+                    ParkLink(title: access.tr("应用设置"), symbol: "gearshape.fill", tone: .gray) { destination = .settings }
+                    ParkLink(title: access.tr("站点管理"), symbol: "globe", tone: .blue) { destination = .manageSites }
+                    ParkLink(title: access.tr("角色卡与世界书"), symbol: "books.vertical.fill", tone: .indigo) { destination = .localTavern }
+                }
                 Toggle(access.tr("无痕模式"), isOn: Binding(get: { access.privacy?.incognito == true }, set: { enabled in
                     Task { await access.setIncognito(enabled) }
                 })).disabled(access.busy)
                 if access.failed { Text(access.tr("保存失败，请重试")) }
-            }
+            }.parkList()
         } else if model.failed {
             Text(access.tr("加载失败"))
             Button(access.tr("重试")) { retry += 1 }
         } else if let rows = model.works {
             let filtered = index == 1 ? shelf.rows(rows) : index == 2 ? downloadSelection.rows(rows) : rows.filter { $0.historyMs != nil && !model.hiddenHistory.contains($0.libraryID) }
             let damaged = index == 2 && (downloadSelection.status == nil || downloadSelection.status == 4)
-                ? rows.filter(\.invalidDownload) : []
+                ? rows.filter { $0.invalidDownload && downloadSelection.matches($0) } : []
             List {
+                Text(access.tr(labels[index])).parkHeading()
                 if index == 2 {
-                    Button(access.tr("录制分卷")) { destination = .recordings }
                     if let session = model.session {
                         DownloadControls(selection: downloadSelection, works: filtered, allWorks: rows,
                                          untypedSources: Set(rows.filter { $0.downloaded && !$0.invalidDownload && $0.itemKind == nil }.map(\.source)),
                                          session: session, tr: access.tr, showExports: { showingComicExports = true },
                                          manageCategories: { destination = .categories })
+                        ParkLink(title: access.tr("录制分卷"), symbol: "waveform", tone: .teal) { destination = .recordings }
+
                         ForEach(damaged, id: \.libraryID) { work in
                             InvalidDownloadRow(work: work, session: session, tr: access.tr)
                         }
@@ -638,15 +733,13 @@ private enum LibraryDestination {
                     Button(access.tr("重试")) { downloads.refresh(); retry += 1 }
                 }
                 if index == 0 {
-                    Button(access.tr("浏览历史")) { presentedHistory = .all }
-                    Button(access.tr("搜索")) { destination = .search }
-                    Button(access.tr("排行榜")) { destination = .rankings }
-                    Button(access.tr("全部站点")) { destination = .sites }
-                    Button(access.tr("订阅")) { destination = .subscriptions }
+                    DiscoveryActions(tr: access.tr, search: { destination = .search },
+                        history: { openHistory(.all) }, charts: { destination = .rankings },
+                        sites: { destination = .sites }, subscriptions: { destination = .subscriptions })
                 }
                 if index == 1 {
-                    Button(access.tr("书库更新")) { destination = .updates(shelf.category) }
-                    Button(access.tr("订阅更新")) { destination = .subscriptions }
+                    ParkLink(title: access.tr("书库更新"), symbol: "books.vertical.fill", tone: .indigo) { destination = .updates(shelf.category) }
+                    ParkLink(title: access.tr("订阅更新"), symbol: "bell.fill", tone: .pink) { destination = .subscriptions }
                     if let session = model.session {
                         ShelfControls(options: shelf, session: session, visible: filtered,
                             sources: Array(Set(rows.filter(\.favorite).map(\.source))).sorted(),
@@ -677,7 +770,9 @@ private enum LibraryDestination {
                                     .accessibilityAddTraits(selected ? [.isSelected] : [])
                                 } else if index == 0, let chapter = work.historyChapter,
                                    ["comic","novel","video","voice","bundle"].contains(work.media), work.contentDomain != "live" {
-                                    Button(work.title) { open(work, chapter) }
+                                    Button { open(work, chapter) } label: {
+                                        ResumeTile(work: work, featured: filtered.first?.libraryID == work.libraryID)
+                                    }.buttonStyle(.plain)
                                 } else if work.downloaded, !work.invalidDownload, !work.chapters.isEmpty,
                                           ["comic","video","novel","bundle"].contains(work.media) {
                                     let expanded = expandedDownloads.contains(work.libraryID)
@@ -686,7 +781,7 @@ private enum LibraryDestination {
                                         else { expandedDownloads.insert(work.libraryID) }
                                     } label: {
                                         HStack {
-                                            Text(work.title)
+                                            DownloadSummary(work: work, tr: access.tr)
                                             Spacer()
                                             Image(systemName: expanded ? "chevron.down" : "chevron.forward")
                                                 .accessibilityHidden(true)
@@ -706,10 +801,13 @@ private enum LibraryDestination {
                                     }
                                 } else if index != 2 {
                                     Button(work.title) { destination = .work(work) }
-                                } else { Text(work.title) }
+                                } else { DownloadSummary(work: work, tr: access.tr) }
 
                                 if index == 2, !downloadSelection.selecting, work.downloaded, !work.invalidDownload,
                                    let session = model.session {
+                                    if work.source != "local" && work.pendingDeletion == nil {
+                                        WorkDownloadProgress(work: work, session: session, tr: access.tr)
+                                    }
                                     DownloadRemovalMenu(work: work, session: session, tr: access.tr)
                                 }
                                 if index == 2, !downloadSelection.selecting, work.source != "local", work.media != "bundle" {
@@ -724,8 +822,6 @@ private enum LibraryDestination {
                                    !work.invalidDownload, work.pendingDeletion == nil, let session = model.session {
                                     let resume = state == 2 || state == 4
                                     HStack {
-                                        Text(access.tr(state == 4 ? "下载失败" : state == 2 ? "已暂停" : state == 1 ? "下载中" : "等待下载"))
-                                            .foregroundColor(.secondary)
                                         Spacer()
                                         Button(access.tr(resume ? (state == 4 ? "重试" : "继续") : "暂停")) {
                                             Task { await downloads.toggle(work, resume: resume, fallback: session) }
@@ -746,16 +842,20 @@ private enum LibraryDestination {
                 if index == 0, let session = model.session, let library = InstalledSources.library {
                     HomeSiteGroups(session: session, library: library, interests: access.privacy?.homeCategories ?? [],
                         locale: access.locale, incognito: access.privacy?.incognito == true, revision: homeRefresh, tr: access.tr,
-                        history: { presentedHistory = .domain($0) }, search: { destination = .domainSearch($0) },
+                        history: { openHistory(.domain($0)) }, search: { destination = .domainSearch($0) },
                         references: { destination = .references($0, $1) },
+                        preview: { destination = .preview($0, $1) },
                         capabilities: { interactionSources = Set($0.filter(\.interaction).map(\.key)) }) { destination = .site($0) }
                 }
-            }.modifier(HomeRefresh(enabled: index == 0, refresh: { homeRefresh += 1 }))
-        } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            }.parkList().modifier(HomeRefresh(enabled: index == 0, refresh: { homeRefresh += 1 }))
+        } else { ParkPlaceholder().frame(maxWidth: .infinity, maxHeight: .infinity) }
     }
 
     @ViewBuilder private func detail(showBack: Bool) -> some View {
-        if case .categories? = destination, let session = model.session {
+        if case .history(let scope)? = destination, let session = model.session {
+            HistoryShelf(session: session, locale: access.locale, incognito: access.privacy?.incognito == true,
+                         tr: access.tr, scope: scope)
+        } else if case .categories? = destination, let session = model.session {
             ShelfCategoryManager(session: session, tr: access.tr, back: leaveChapter)
         } else if case .updates(let scope)? = destination, let session = model.session {
             FavoriteUpdatesPage(session: session, locale: access.locale, incognito: access.privacy?.incognito == true,
@@ -784,6 +884,10 @@ private enum LibraryDestination {
             SourceDirectory(session:session, locale:access.locale, incognito:access.privacy?.incognito==true, tr:access.tr, close:leaveChapter)
         } else if case .manageSites? = destination, let session = model.session, let library = InstalledSources.library {
             SiteOrderView(session: session, library: library, tr: access.tr, back: leaveChapter)
+        } else if case .preview(let site, let preview)? = destination, let session = model.session, let library = InstalledSources.library {
+            SiteDetails(session: session, library: library, site: site, workId: preview.id, preview: preview,
+                        locale: access.locale, incognito: access.privacy?.incognito == true, tr: access.tr, close: leaveChapter)
+                .id(site.key + ":" + preview.id)
         } else if case .site(let site)? = destination, let session = model.session, let library = InstalledSources.library {
             SourceResults(session: session, library: library, site: site, locale: access.locale,
                 incognito: access.privacy?.incognito == true, tr: access.tr, close: leaveChapter).id(site.id)
@@ -810,11 +914,22 @@ private enum LibraryDestination {
                     tr: access.tr, back: leaveChapter).id(key)
             } else if work.media == "video" {
                 MovieReader(key: key, title: work.chapters.first(where: { $0.id == key.chapterId })?.title ?? work.title,
-                             incognito: access.privacy?.incognito == true, showBack: showBack, tr: access.tr, back: leaveChapter, library:online).id(key)
+                             incognito: access.privacy?.incognito == true, showBack: showBack, tr: access.tr, back: leaveChapter, library:online,
+                             immersive: showBack, episodes: work.chapters, selectEpisode: { destination = .chapter($0) }).id(key)
             } else {
                 PageReader(incognito:access.privacy?.incognito==true,tr:access.tr,session:session,key:key,work:work,showBack:showBack,back:leaveChapter,library:online,changeChapter: { destination = .chapter($0) }).id(key)
             }
         } else { Text(access.tr("选择作品")).foregroundColor(.secondary) }
+    }
+
+    private func openHistory(_ scope: HistoryShelf.Scope) {
+        #if os(iOS)
+        if #available(iOS 16, *), UIDevice.current.userInterfaceIdiom == .phone {
+            destination = .history(scope)
+            return
+        }
+        #endif
+        presentedHistory = scope
     }
 
     private func leaveChapter() {
@@ -1018,12 +1133,12 @@ private extension UIWindow {
         VStack {
             if controlsVisible {
                 HStack {
-                    if showBack { Button(tr("返回"), action: back) }
-                    Text(work.title).lineLimit(2)
+                    if showBack { ParkBack(title: tr("返回"), action: back) }
+                    Text(work.title).font(.headline).lineLimit(2)
                     Spacer()
                     modeMenu
                     if count > 0 { Text("\(current + 1) / \(count)").monospacedDigit() }
-                }.padding()
+                }.parkToolbar()
             }
             if modeError {
                 Button(tr("保存失败，请重试")) { modeError = false; settingsRevision += 1 }
@@ -1180,7 +1295,15 @@ private extension UIWindow {
          }
          .onReceive(NotificationCenter.default.publisher(for: .parkReaderModeChanged)) { _ in settingsRevision += 1 }
          .sheet(isPresented: $showAppearance, onDismiss: { orientationBeforeAppearance = nil }) {
-            if let appearance { ReaderAppearanceForm(original: appearance, vertical: readingSettings?.effective == .vertical, session: session, tr: tr) }
+            if let appearance {
+                let panel = ReaderAppearanceForm(original: appearance, vertical: readingSettings?.effective == .vertical, session: session, tr: tr)
+                #if os(iOS)
+                if #available(iOS 16, *) { panel.presentationDetents([.medium, .large]).presentationDragIndicator(.visible) }
+                else { panel }
+                #else
+                panel
+                #endif
+            }
          }
          .sheet(item: $originalSelection) { selection in
              if let images { OriginalPageActions(session: session, images: images, index: selection.id, tr: tr) }
@@ -1611,7 +1734,7 @@ private struct HomeRefresh: ViewModifier {
     let enabled: Bool
     let refresh: @MainActor () -> Void
     @ViewBuilder func body(content: Content) -> some View {
-        if enabled { content.refreshable { await refresh() } }
+        if enabled { content.refreshable { refresh() } }
         else { content }
     }
 }
@@ -1628,6 +1751,7 @@ private struct HomeRefresh: ViewModifier {
     let history: (String) -> Void
     let search: (String) -> Void
     let references: (String, [InstalledSite]) -> Void
+    let preview: (InstalledSite, SiteWork) -> Void
     let capabilities: ([InstalledSite]) -> Void
     let open: (InstalledSite) -> Void
     @State private var sites: [InstalledSite] = []
@@ -1640,7 +1764,7 @@ private struct HomeRefresh: ViewModifier {
     @State private var expanded = Set<String>()
     @State private var hidden = Set<String>()
     @State private var dataSaver = false
-    @State private var feedRevision = 0
+    @EnvironmentObject private var previewStore: ParkPreviewStore
     @State private var optionsSite: InstalledSite?
     @StateObject private var translation = TranslationPage()
 
@@ -1665,11 +1789,11 @@ private struct HomeRefresh: ViewModifier {
     }
 
     var body: some View {
-        Section(header: Text(tr("首页兴趣"))) {
+        Section(header: Text(tr("首页兴趣")).font(.headline).textCase(nil)) {
             HStack {
                 TranslationControls(page: translation, tr: tr)
                 Spacer()
-                Button(tr("刷新")) { if !dataSaver { feedRevision += 1 }; attempt += 1 }
+                Button(tr("刷新")) { if !dataSaver { previewStore.feedRevision += 1 }; attempt += 1 }
             }.buttonStyle(.borderless)
             Picker(tr("内容范围"), selection: Binding(get: { dimension }, set: { save(dimension: $0, media: media) })) {
                 Text(tr("全部")).tag("all")
@@ -1718,25 +1842,27 @@ private struct HomeRefresh: ViewModifier {
                             .accessibilityIdentifier("choose-featured-site:" + option.id)
                         }
                         ForEach(rows) { site in
-                            VStack(alignment: .leading) {
-                                Button(site.name ?? site.key) { open(site) }.contextMenu {
-                                    Button(tr("站点设置")) { optionsSite = site }
-                                    visibilityButton(site)
-                                }
-                                if !dataSaver && !hidden.contains(site.key) && site.entryFeed != nil {
-                                    HomeFeedPreview(session: session, library: library, site: site, locale: locale,
-                                                    incognito: incognito, tr: tr, translation: translation, revision: feedRevision)
-                                }
+                            DiscoverySiteCard(site: site, category: tr(option.label),
+                                previews: !dataSaver && !hidden.contains(site.key) && site.entryFeed != nil,
+                                tr: tr, open: { open(site) }) { count in
+                                HomeFeedPreview(session: session, library: library, site: site, locale: locale,
+                                    incognito: incognito, tr: tr, translation: translation, revision: previewStore.feedRevision,
+                                    previewCount: count, select: { preview(site, $0) })
+                            }.contextMenu {
+                                Button(tr("站点设置")) { optionsSite = site }
+                                visibilityButton(site)
                             }
-                            #if os(iOS)
-                            .buttonStyle(.borderless)
-                            #endif
                         }
-                    } label: { Text(tr(option.label)) }
+                    } label: {
+                        HStack {
+                            Text(tr(option.label)).font(.title3.bold()).foregroundColor(.primary)
+                            Text(String(rows.count)).font(.subheadline.monospacedDigit()).foregroundColor(.secondary)
+                        }.frame(minHeight: 44)
+                    }
                 }
             }
         }.onChange(of: revision) { _ in
-            if !dataSaver { feedRevision += 1 }
+            if !dataSaver { previewStore.feedRevision += 1 }
             attempt += 1
         }.onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in
             attempt += 1
@@ -1779,6 +1905,71 @@ private struct HomeRefresh: ViewModifier {
     }
 }
 
+
+@MainActor private struct DiscoverySiteCard<Content: View>: View {
+    let site: InstalledSite
+    let category: String
+    let previews: Bool
+    let tr: (String) -> String
+    let open: () -> Void
+    @ViewBuilder let content: (Binding<Int?>) -> Content
+    @State private var count: Int?
+    @State private var collapsed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var tone: Color {
+        let palette: [Color] = [.indigo, .teal, .orange, .pink, .blue, .purple]
+        return palette[site.key.utf8.reduce(0) { ($0 * 31 + Int($1)) % palette.count }]
+    }
+
+    var body: some View {
+        let name = site.name ?? site.key
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if previews {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { collapsed.toggle() }
+                } else { open() }
+            } label: {
+                HStack(spacing: 12) {
+                    Text(String(name.prefix(1))).font(.headline.bold()).foregroundColor(tone)
+                        .frame(minWidth: 40, minHeight: 40)
+                        .background(tone.opacity(0.14), in: RoundedRectangle(cornerRadius: 13))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(name).font(.system(.title3, design: .rounded).bold()).foregroundColor(.primary)
+                        if previews, let count, count > 0 {
+                            Text(tr("预览") + " · \(count)").font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: previews && !collapsed ? "chevron.down" : "chevron.forward")
+                        .font(.subheadline.weight(.semibold)).foregroundColor(.secondary)
+                }.padding(.vertical, 13).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityHint(Text(tr(previews ? (collapsed ? "展开" : "收起") : "进入")))
+            if previews {
+                if !collapsed { content($count) }
+                Divider()
+                HStack {
+                    Text(category).font(.caption).foregroundColor(.secondary)
+                    Spacer()
+                    Button(action: open) {
+                        HStack(spacing: 6) {
+                            Text(tr("进入"))
+                            Image(systemName: "arrow.up.forward")
+                        }.font(.subheadline.weight(.semibold)).frame(minHeight: 46)
+                    }.buttonStyle(.borderless).accessibilityLabel(Text(tr("进入") + " " + name))
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous).stroke(Color.secondary.opacity(0.16)))
+        .padding(.vertical, 6)
+    }
+}
+
+
 @MainActor private struct HomeFeedPreview: View {
     let session: ProgressSession
     let library: SourceLibrary
@@ -1787,37 +1978,91 @@ private struct HomeRefresh: ViewModifier {
     let incognito: Bool
     let tr: (String) -> String
     @ObservedObject var translation: TranslationPage
+    @EnvironmentObject private var previews: ParkPreviewStore
     let revision: Int
+    @Binding var previewCount: Int?
     @StateObject private var prompt = SitePrompt()
     @State private var works: [SiteWork] = []
-    @State private var selected: SiteWork?
+    let select: (SiteWork) -> Void
     @State private var failed = false
     @State private var retry = 0
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.blurCovers) private var blur
+    @State private var loading = true
+
+    private func title(_ work: SiteWork) -> some View {
+        RemoteText(original: work.title, dictionary: nil, session: session, library: library, locale: locale, page: translation)
+    }
+
+    private var feedKey: [String] { [site.key, locale, String(revision), String(incognito)] }
+    @State private var deliveredTo: UUID?
+
     var body: some View {
+        let displayed = deliveredTo == previews.generation ? works : previews.page(feedKey) ?? []
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(works) { work in
-                Button { selected = work } label: {
-                    RemoteText(original: work.title, dictionary: nil, session: session, library: library, locale: locale, page: translation)
-                }.buttonStyle(.borderless).disabled(!site.detail)
+            if loading && displayed.isEmpty { ProgressView().frame(maxWidth: .infinity, minHeight: 54) }
+            if !blur && !size.isAccessibilitySize && displayed.contains(where: { $0.cover?.isEmpty == false }) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(displayed) { work in
+                            Button { select(work) } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if let cover = work.cover, !cover.isEmpty {
+                                        ShelfCover(session: session, source: site.key, address: cover)
+                                    }
+                                    title(work).font(.subheadline.weight(.medium)).lineLimit(3)
+                                }.frame(width: 128, alignment: .leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain).disabled(!site.detail)
+                        }
+                    }.padding(.vertical, 6)
+                }
+            } else {
+                ForEach(Array(displayed.enumerated()), id: \.element.id) { index, work in
+                    Divider()
+                    Button { select(work) } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(String(format: "%02d", index + 1)).font(.caption.monospacedDigit())
+                                .foregroundColor(.secondary).accessibilityHidden(true)
+                            title(work).font(.body).foregroundColor(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if site.detail {
+                                Image(systemName: "chevron.forward").font(.caption).foregroundColor(.secondary)
+                            }
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(!site.detail)
+                }
+            }
+            if displayed.isEmpty && !failed && !loading {
+                Text(tr("暂无内容")).font(.subheadline).foregroundColor(.secondary).padding(.bottom, 12)
             }
             if failed { Text(tr("加载失败")); Button(tr("重试")) { retry += 1 } }
-        }.task(id: "\(revision)/\(retry)") {
+        }.task(id: [previews.generation.uuidString, site.key, locale, String(revision), String(retry), String(incognito)]) {
+            let token = previews.generation
+            let key = feedKey
             failed = false
+            if let cached = previews.page(key) {
+                deliveredTo = token
+                works = cached
+                previewCount = cached.count
+                loading = false
+                return
+            }
+            if deliveredTo != token { works = []; previewCount = nil }
+            loading = true
+            defer { if !Task.isCancelled { loading = false } }
             do {
                 let page = try await prompt.perform { ticket in
                     try await session.sitePage(library, site: site, keyword: "", page: 1, cursor: nil, confirmation: ticket)
                 }
                 try Task.checkCancellation()
+                guard token == previews.generation, key == feedKey else { return }
+                deliveredTo = token
                 works = Array(page.items.prefix(6))
+                previews.remember(works, key: key)
+                previewCount = works.count
             } catch { if !Task.isCancelled { failed = true } }
         }.siteConfirmation(prompt, tr: tr)
-        .sheet(item: $selected) { work in
-            SiteDetails(session: session, library: library, site: site, workId: work.id, preview: work, locale: locale,
-                        incognito: incognito, tr: tr, close: { selected = nil })
-            #if os(macOS)
-            .frame(minWidth: 440, minHeight: 360)
-            #endif
-        }
     }
 }
 
@@ -1855,7 +2100,7 @@ private struct HomeRefresh: ViewModifier {
     }
 
     var body: some View {
-        Section { Button(tr("备份与恢复")) { open = true } }
+        Section { Button { open = true } label: { Label(tr("备份与恢复"), systemImage: "externaldrive") } }
             .sheet(isPresented: $open) {
                 VStack(alignment: .leading) {
                     HStack {
@@ -1942,6 +2187,7 @@ private struct HomeRefresh: ViewModifier {
     let tr: (String) -> String
     @EnvironmentObject private var downloads: DownloadQueue
     @State private var confirming = false
+    @State private var clearHome: Bool?
     @State private var choosingSite = false
     @State private var sites: [ProgressSession.ManagedSite] = []
     @State private var chosen = ""
@@ -1962,13 +2208,21 @@ private struct HomeRefresh: ViewModifier {
     var body: some View {
         Section(header: Text(tr("存储空间"))) {
             ForEach([true, false], id: \.self) { home in
-                Button(tr(home ? "主页数据缓存" : "媒体缓存")) {
-                    perform {
-                        try await session.clearCache(home: home)
-                        return tr("缓存已清除")
-                    }
+                Button { clearHome = home } label: {
+                    Label(tr(home ? "主页数据缓存" : "媒体缓存"), systemImage: home ? "house" : "photo.on.rectangle")
                 }
-            }
+            }.confirmationDialog(tr(clearHome == true ? "主页数据缓存" : "媒体缓存"),
+                isPresented: Binding(get: { clearHome != nil }, set: { if !$0 { clearHome = nil } }),
+                presenting: clearHome) { home in
+                    Button(tr("清除"), role: .destructive) {
+                        perform {
+                            try await session.clearCache(home: home)
+                            NotificationCenter.default.post(name: .parkPreviewReset, object: nil)
+                            return tr("缓存已清除")
+                        }
+                    }
+                    Button(tr("取消"), role: .cancel) {}
+                }
             Button(tr("删除已读章节的下载")) { confirming = true }
                 .alert(tr("删除已读章节的下载"), isPresented: $confirming) {
                     Button(tr("取消"), role: .cancel) {}
@@ -2003,6 +2257,7 @@ private struct HomeRefresh: ViewModifier {
                             choosingSite = false
                             perform {
                                 try await session.clearCookies(library, source: selected.id)
+                                NotificationCenter.default.post(name: .parkPreviewReset, object: nil)
                                 return tr("已清除 {value0} 的 Cookie").replacingOccurrences(of: "{value0}", with: selected.name)
                             }
                         }.disabled(chosen.isEmpty)
@@ -2045,6 +2300,11 @@ private struct AppleSettingsForm<Content: View>: View {
         guard let saved = access.privacy?.homeCategories, !saved.isEmpty else { return allCategories }
         return Set(saved)
     }
+    @State private var settingsQuery = ""
+    private func matches(_ labels: String...) -> Bool {
+        let word = settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return word.isEmpty || labels.contains { access.tr($0).localizedCaseInsensitiveContains(word) }
+    }
     @State private var editProxy = false
     @State private var dictionaries = false
     @State private var subscriptionSettings = false
@@ -2059,12 +2319,21 @@ private struct AppleSettingsForm<Content: View>: View {
     ]
 
 
+    #if os(iOS)
+    @Environment(\.parkStack) private var nativeBar
+    #else
+    private var nativeBar: Bool { false }
+    #endif
     var body: some View {
         AppleSettingsForm {
-            HStack {
-                Button(access.tr("返回"), action: back)
-                Text(access.tr("应用设置")).font(.headline)
+            if !nativeBar {
+                HStack {
+                    ParkBack(title: access.tr("返回"), action: back)
+                    Text(access.tr("应用设置")).font(.title2.bold())
+                }
             }
+            ParkLocalSearch(text: $settingsQuery, prompt: access.tr("搜索"), tr: access.tr)
+            if matches("外观", "主题", "强调色", "屏幕刷新率") {
             Section(header: Text(access.tr("外观"))) {
                 Picker(access.tr("主题"), selection: Binding(get: { access.privacy?.themeMode ?? 0 }, set: { mode in
                     Task { await access.updatePreference("themeMode", json: String(mode)) }
@@ -2096,6 +2365,8 @@ private struct AppleSettingsForm<Content: View>: View {
                 if displaySettingsFailed { Text(access.tr("无法打开链接")) }
             }
             #endif
+            }
+            if matches("隐私与安全", "应用锁", "安全屏幕", "模糊封面", "订阅通知", "通知显示预览") {
             Section(header: Text(access.tr("隐私与安全"))) {
                 Toggle(access.tr("模糊封面"), isOn: Binding(
                     get: { access.privacy?.blurCovers == true },
@@ -2129,11 +2400,15 @@ private struct AppleSettingsForm<Content: View>: View {
                     set: { value in Task { await access.updatePrivacy("subscriptionNotificationPreview", enabled: value) } }
                 ))
             }
+            }
+            if matches("订阅与通知") {
             if session != nil {
                 Section(header: Text(access.tr("订阅与通知"))) {
                     Button(access.tr("订阅与通知设置")) { subscriptionSettings = true }
                 }
             }
+            }
+            if matches("网络", "HTTP 代理") {
             Section(header: Text(access.tr("网络"))) {
                 Button(access.tr("HTTP 代理")) {
                     proxy = access.privacy?.proxy ?? ""
@@ -2144,11 +2419,15 @@ private struct AppleSettingsForm<Content: View>: View {
                 Text(stored.isEmpty ? access.tr("未设置（使用系统网络 / VPN）") :
                     ProgressSession.proxySummary(stored) ?? access.tr("代理地址格式无效，请填写主机:端口")).font(.caption)
             }
+            }
+            if matches("存储空间", "媒体缓存", "主页数据缓存", "备份与恢复", "删除已读章节的下载") {
             if let session {
                 AppleStorageSettings(session: session, tr: access.tr)
                 AppleBackupSettings(session: session, tr: access.tr)
                 if scheduledBackupFailed { Text(access.tr("导出失败，请重试")) }
             }
+            }
+            if matches("语言", "界面语言") {
             Section(header: Text(access.tr("语言"))) {
                 Picker(access.tr("界面语言"), selection: Binding(
                     get: { access.privacy?.language.flatMap { $0 == "system" ? nil : $0 } ?? "" },
@@ -2168,6 +2447,8 @@ private struct AppleSettingsForm<Content: View>: View {
                     Text("العربية").tag("ar")
                 }.pickerStyle(.menu).accessibilityIdentifier("settings-language")
             }
+            }
+            if matches("内容翻译", "自动翻译可见内容", "官方标签翻译包", "翻译包管理") {
             if session != nil, InstalledSources.library != nil {
                 Section(header: Text(access.tr("内容翻译"))) {
                     Toggle(access.tr("自动翻译可见内容"), isOn: Binding(get: { access.privacy?.autoTranslateContent == true }, set: { active in
@@ -2179,6 +2460,8 @@ private struct AppleSettingsForm<Content: View>: View {
                     Button(access.tr("翻译包管理")) { dictionaries = true }
                 }
             }
+            }
+            if matches("首页兴趣") {
             Section(header: Text(access.tr("首页兴趣"))) {
                 ForEach(appleCategoryOptions) { option in
                     Toggle(access.tr(option.label), isOn: Binding(
@@ -2194,13 +2477,14 @@ private struct AppleSettingsForm<Content: View>: View {
                     )).disabled(categories.count == 1 && categories.contains(option.id))
                 }
             }
+            }
             if access.failed { Text(access.tr("保存失败，请重试")) }
         }
         .disabled(access.busy)
         .sheet(isPresented: $subscriptionSettings) {
             if let session {
                 SubscriptionPage(session: session, locale: access.locale, incognito: access.privacy?.incognito == true,
-                    tr: access.tr, back: { subscriptionSettings = false }, fromSettings: true)
+                    tr: access.tr, back: { subscriptionSettings = false }, fromSettings: true).environment(\.parkStack, false)
                 #if os(macOS)
                 .frame(minWidth: 460, minHeight: 390)
                 #endif
@@ -2257,7 +2541,7 @@ private struct AppleSettingsForm<Content: View>: View {
 
     var body: some View {
         AppleSettingsForm {
-            Text(access.tr("首次使用设置")).font(.title2)
+            Label(access.tr("首次使用设置"), systemImage: "slider.horizontal.3").font(.title2.bold())
             Text(access.tr("选择首页内容范围，并设置隐私保护选项。之后仍可在我的页面调整。"))
                 .foregroundColor(.secondary)
             Section(header: Text(access.tr("隐私"))) {

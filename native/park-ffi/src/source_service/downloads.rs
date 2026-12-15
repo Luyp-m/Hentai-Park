@@ -185,6 +185,7 @@ impl ChapterJob<'_> {
     }
     fn video(&self, plan: &queue::DownloadPlan) -> Result<(u64, String)> {
         let req = Arc::new(Request {
+            transfer: Default::default(),
             cancelled: self.request.cancelled.child_token(),
         });
         let lines = self.service.video_lines(
@@ -221,7 +222,18 @@ impl ChapterJob<'_> {
             .map_err(|_| SourceFailure::Storage)?;
         let token = self.request.cancelled.child_token();
         let part = host.runtime.block_on(async {
+            let report = |written, units, expected, direct| {
+                if let Ok(mut snapshot) = self.request.transfer.lock() {
+                    if let Some(s) = snapshot.as_mut() {
+                        s.written = written;
+                        s.units = units;
+                        s.expected = expected;
+                        s.direct = direct;
+                    }
+                }
+            };
             let save = park_media::download::save(
+                &report,
                 host.transport.clone(), session, line.clone(), &dir, name, playlist, self.selection, &token,
             );
             tokio::pin!(save);
@@ -310,7 +322,16 @@ impl ChapterJob<'_> {
                             &cancel,
                         );
                         match item {
-                            Ok((name, bytes)) => result.push((index, name, bytes)),
+                            Ok((name, bytes)) => {
+                                if let Ok(mut snapshot) = self.request.transfer.lock() {
+                                    if let Some(s) = snapshot.as_mut() {
+                                        s.units += 1;
+                                        s.expected = pages.len() as u64;
+                                        s.written = s.written.saturating_add(bytes);
+                                    }
+                                }
+                                result.push((index, name, bytes));
+                            }
                             Err(e) => {
                                 cancel.cancel();
                                 return Err(e);
@@ -445,6 +466,12 @@ impl SourceService {
             }
             let mut complete = false;
             for (chapter, title) in &plan.chapters {
+                if let Ok(mut snapshot) = request.transfer.lock() {
+                    *snapshot = Some(crate::TransferSnapshot {
+                        chapter: chapter.clone(),
+                        ..Default::default()
+                    });
+                }
                 let job = ChapterJob {
                     store: &store,
                     service: self,

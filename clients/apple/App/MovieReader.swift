@@ -286,6 +286,12 @@ struct MovieReader: View {
   var tracks: [VoiceNode] = []
   var playOnOpen = true
   var selectTrack: ((VoiceNode, Bool) -> Void)? = nil
+  var immersive = false
+  var episodes: [OfflineChapter] = []
+  var selectEpisode: ((ChapterKey) -> Void)? = nil
+  #if os(iOS)
+  @StateObject private var picture = CinemaPicture()
+  #endif
   @State private var transitioned = false
   @State private var caption: VoiceNode?
   @StateObject private var playback = MoviePlayback()
@@ -296,40 +302,86 @@ struct MovieReader: View {
   @State private var webFailed = false
   @Environment(\.scenePhase) private var phase
   @Environment(\.privacyObscured) private var obscured
-  var body: some View {
+  private func leave() {
+    guard !changing && !transitioned else { return }
+    changing = true
+    playback.interrupt()
+    Task {
+      defer { changing = false }
+      if await playback.checkpoint()?.value != false { back() }
+    }
+  }
+
+  private func switchEpisode(_ id: String) {
+    guard let selectEpisode, id != key.chapterId, !changing && !transitioned else { return }
+    changing = true
+    playback.interrupt()
+    Task {
+      defer { changing = false }
+      if await playback.checkpoint()?.value != false {
+        selectEpisode(ChapterKey(source: key.source, workId: key.workId, chapterId: id))
+      }
+    }
+  }
+
+  @ViewBuilder private var lines: some View {
+    if playback.options.count > 1, let selected = playback.selectedLine {
+      Menu(playback.options[selected].label) {
+        ForEach(playback.options.indices, id: \.self) { index in
+          Button(playback.options[index].label) {
+            guard selected != index, !changing else { return }
+            let choice = MoviePlayback.Line(index: index, label: playback.options[index].label)
+            changing = true
+            playback.interrupt()
+            Task {
+              defer { changing = false }
+              if await playback.checkpoint()?.value != false {
+                line = choice
+                retry += 1
+              }
+            }
+          }
+        }
+      }.disabled(changing)
+    }
+  }
+
+  @ViewBuilder private var episodeMenu: some View {
+    if selectEpisode != nil, episodes.count > 1 {
+      if let index = episodes.firstIndex(where: { $0.id == key.chapterId }) {
+        if index > 0 { Button(tr("上一集")) { switchEpisode(episodes[index - 1].id) } }
+        if index + 1 < episodes.count { Button(tr("下一集")) { switchEpisode(episodes[index + 1].id) } }
+      }
+      Menu(tr("播放列表")) {
+        ForEach(episodes, id: \.id) { item in
+          Button { switchEpisode(item.id) } label: {
+            if item.id == key.chapterId { Label(item.title, systemImage: "checkmark") }
+            else { Text(item.title) }
+          }
+        }
+      }
+    }
+  }
+
+  private var standard: some View {
     VStack {
       HStack {
         if showBack {
-          Button(tr("返回")) {
-            playback.interrupt()
-            Task { if await playback.checkpoint()?.value != false { back() } }
-          }
+          ParkBack(title: tr("返回"), action: leave)
         }
-        Text(title).lineLimit(2)
+        Text(title).font(.headline).lineLimit(2)
         Spacer()
-        if playback.options.count > 1, let selected = playback.selectedLine {
-          Menu(playback.options[selected].label) {
-            ForEach(playback.options.indices, id: \.self) { index in
-              Button(playback.options[index].label) {
-                guard selected != index, !changing else { return }
-                let choice = MoviePlayback.Line(index: index, label: playback.options[index].label)
-                changing = true
-                playback.interrupt()
-                Task {
-                  defer { changing = false }
-                  if await playback.checkpoint()?.value != false {
-                    line = choice
-                    retry += 1
-                  }
-                }
-              }
-            }
-          }.disabled(changing)
+        lines
+        if playback.web != nil && episodes.count > 1 {
+          Menu(tr("播放列表")) { episodeMenu }
         }
-      }.padding()
+      }.parkToolbar()
       if playback.failed {
-        Text(tr("媒体播放失败"))
-        Button(tr("重试")) { retry += 1 }
+        Spacer()
+        Image(systemName: "play.slash").font(.largeTitle).foregroundColor(.secondary)
+        Text(tr("媒体播放失败")).font(.headline)
+        Button(tr("重试")) { retry += 1 }.buttonStyle(.borderedProminent)
+        Spacer()
       } else if let web = playback.web {
         IsolatedSitePage(
           policy: .video(web), suspended: playback.webPaused || obscured || phase != .active,
@@ -361,7 +413,10 @@ struct MovieReader: View {
         if tracks.count > 1 {
           Menu(tr("当前曲目")) {
             ForEach(tracks) { track in
-              Button(track.name) { changeTrack(track) }.disabled(track.id == key.chapterId || transitioned)
+              Button { changeTrack(track) } label: {
+                if track.id == key.chapterId { Label(track.name, systemImage: "checkmark") }
+                else { Text(track.name) }
+              }.disabled(track.id == key.chapterId || transitioned)
             }
           }
         }
@@ -377,8 +432,26 @@ struct MovieReader: View {
         }
         if playback.saveFailed { Button(tr("保存失败，请重试")) { playback.checkpoint() } }
       } else {
-        ProgressView()
+        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
       }
+    }
+  }
+
+  var body: some View {
+    ZStack {
+      #if os(iOS)
+      if immersive, !playback.failed, let player = playback.player {
+        CinemaStage(player: player, picture: picture, title: title, tr: tr,
+          temporarySpeed: playback.temporarySpeed, hold: playback.holdSpeed,
+          exit: leave, canExit: showBack, saveFailed: playback.saveFailed,
+          retrySave: { playback.checkpoint() }) {
+            episodeMenu
+            lines
+        }.id(ObjectIdentifier(player))
+      } else { standard }
+      #else
+      standard
+      #endif
     }
     .task(id: retry) {
       webReady = false
@@ -391,9 +464,19 @@ struct MovieReader: View {
       }
     }
     .onChange(of: playback.player) { player in
-      if !tracks.isEmpty && playOnOpen && !obscured && phase == .active { player?.play() }
+      #if os(iOS)
+      let shouldStart = immersive || !tracks.isEmpty
+      #else
+      let shouldStart = !tracks.isEmpty
+      #endif
+      if shouldStart && playOnOpen && !obscured && phase == .active { player?.play() }
     }
-    .onChange(of: phase) { if $0 != .active { playback.interrupt() } }
+    .onChange(of: phase) { phase in
+      #if os(iOS)
+      if immersive && picture.active && !obscured { return }
+      #endif
+      if phase != .active { playback.interrupt() }
+    }
     #if os(macOS)
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in playback.interrupt() }
     #endif
