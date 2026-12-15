@@ -150,11 +150,13 @@ pub(crate) fn atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 fn content_range(value: &str) -> Option<(u64, u64, u64)> {
     let (range, total) = value.strip_prefix("bytes ")?.split_once('/')?;
     let (from, to) = range.split_once('-')?;
-    Some((
-        from.parse().ok()?,
-        to.parse::<u64>().ok()?.checked_add(1)?,
-        total.parse().ok()?,
-    ))
+    let from: u64 = from.parse().ok()?;
+    let end = to.parse::<u64>().ok()?.checked_add(1)?;
+    let total: u64 = total.parse().ok()?;
+    if from >= end || end > total {
+        return None;
+    }
+    Some((from, end, total))
 }
 pub async fn attachment(
     transport: &Transport,
@@ -579,4 +581,25 @@ pub async fn save(
         return file(dir, &output);
     }
     track(progress, &client, client.video_url(), dir, name, playlist, selection, cancel).await
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::content_range;
+
+    #[test]
+    fn accepts_valid_byte_ranges() {
+        assert_eq!(content_range("bytes 0-0/1"), Some((0, 1, 1)));
+        assert_eq!(content_range("bytes 10-19/20"), Some((10, 20, 20)));
+        assert_eq!(content_range("bytes 0-9/20"), Some((0, 10, 20)));
+    }
+
+    #[test]
+    fn rejects_invalid_byte_ranges() {
+        for value in ["bytes 10-9/20", "bytes 0-20/20", "bytes 0-0/0",
+                      "bytes 0-18446744073709551615/20", "bytes */20",
+                      "bytes 0-9/*", "items 0-9/20"] {
+            assert_eq!(content_range(value), None, "{value}");
+        }
+    }
 }
