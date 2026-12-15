@@ -43,11 +43,12 @@ import SwiftUI
             if preflight == index { ProgressView() }
             else {
               Button { preflight=index } label: {
-                Label(tr("下载预检"),systemImage:verified.contains(index) ? "checkmark.circle.fill" : "stethoscope")
+                Label(tr("播放预检"),systemImage:verified.contains(index) ? "checkmark.circle.fill" : "stethoscope")
               }.buttonStyle(.borderless).font(.caption).disabled(preflight != nil)
             }
           }
         }
+        Text(tr("播放预检通过不代表支持离线下载")).font(.caption).foregroundStyle(.secondary)
         if options.isEmpty && message != nil {
           Button(tr("重试")) { retry += 1 }
         }
