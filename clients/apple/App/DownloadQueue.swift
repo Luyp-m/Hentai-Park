@@ -270,8 +270,9 @@ import UniformTypeIdentifiers
           let retryIDs = retryOnce
           try await Task.sleep(nanoseconds:3_000_000_000)
           guardRetry: if foreground && (!wifiOnly || self.wifi==true) && UserDefaults.standard.bool(forKey:"park.retryOnce") {
-            let items = try await opened.libraryWorks().filter {
-              retryIDs.contains($0.libraryID) && $0.downloadStatus == 4 && !$0.invalidDownload && $0.pendingDeletion == nil
+            let works = try await opened.libraryWorks()
+            let items = works.filter {
+              retryIDs.contains($0.libraryID) && retryOnce.contains($0.libraryID) && $0.downloadStatus == 4 && !$0.invalidDownload && $0.pendingDeletion == nil
             }
             if items.isEmpty { retryOnce.subtract(retryIDs); break guardRetry }
             try Task.checkCancellation()
