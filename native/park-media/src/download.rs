@@ -117,9 +117,12 @@ pub fn extension(s: &VideoSource, playlist: bool) -> Result<&str> {
             "mp4"
         });
     }
-    match s.format.as_str() {
+    direct_extension(s.format.as_str())
+}
+fn direct_extension(format: &str) -> Result<&str> {
+    match format {
         "mp4" | "webm" | "mkv" | "mov" | "mp3" | "m4a" | "aac" | "wav" | "flac" | "ogg"
-        | "opus" => Ok(s.format.as_str()),
+        | "opus" => Ok(format),
         _ => Err(Error::Unavailable),
     }
 }
@@ -655,5 +658,20 @@ mod prefix_tests {
         assert!(invalid_file_prefix(b"#EXTM3U"));
         assert!(invalid_file_prefix("\u{feff}<html>".as_bytes()));
         assert!(!invalid_file_prefix(b"\x00\x00\x00\x18ftypmp42"));
+    }
+}
+
+#[cfg(test)]
+mod eligibility_tests {
+    use super::direct_extension;
+
+    #[test]
+    fn direct_format_policy_matches_download_preflight() {
+        for format in ["mp4", "webm", "mkv", "mov", "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus"] {
+            assert_eq!(direct_extension(format).ok(), Some(format));
+        }
+        for format in ["", "html", "json", "m3u8", "../mp4", "unknown"] {
+            assert!(direct_extension(format).is_err());
+        }
     }
 }
