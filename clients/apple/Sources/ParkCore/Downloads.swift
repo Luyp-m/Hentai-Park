@@ -166,6 +166,17 @@ extension ProgressSession {
     }
   }
 
+  public func preflightDownloadDestination() async throws {
+    let settings = try await preferences(DownloadPreferences.self)
+    guard settings.adultConfirmed == true else { throw SiteReadError.malformed }
+    do {
+      let root = try downloadDirectory(configured: settings.downloadDirectory)
+      try checkDownloadDestination(root)
+    } catch {
+      throw SourceFailure.Storage
+    }
+  }
+
   public func enqueueDownload(
     work: LibraryWork, detail: SiteWork, chapters: [OfflineChapter],
     lines: VideoLines? = nil, index: UInt32? = nil
