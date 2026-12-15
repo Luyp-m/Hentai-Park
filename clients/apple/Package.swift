@@ -8,6 +8,7 @@ let package = Package(
     targets: [
         .binaryTarget(name: "park_ffiFFI", path: "Generated/park_ffiFFI.xcframework"),
         .target(name: "ParkCore", dependencies: ["park_ffiFFI"], path: "Sources/ParkCore",
-                linkerSettings: [.linkedFramework("Security"), .linkedFramework("CoreFoundation")])
+                linkerSettings: [.linkedFramework("Security"), .linkedFramework("CoreFoundation")]),
+        .testTarget(name: "ParkCoreTests", dependencies: ["ParkCore"])
     ]
 )
