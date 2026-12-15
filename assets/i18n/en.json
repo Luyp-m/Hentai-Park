@@ -1,4 +1,13 @@
 {
+  "本地存储基本检查通过，所需空间待确认": "Storage check passed. Required space is unknown.",
+  "本地存储检查未通过": "Storage check failed",
+  "格式支持离线保存，实际可用性待确认": "Supported format. Availability unverified.",
+  "播放预检": "Check playback",
+  "正在检查本地存储": "Checking storage",
+  "此线路不支持离线保存": "This source does not support offline saving",
+  "不支持离线保存": "Offline saving unsupported",
+  "仅支持网页播放，暂无离线下载线路": "Web playback only. No download source.",
+  "播放预检通过不代表支持离线下载": "Successful playback does not guarantee downloads",
   "修复异常章节": "Repair damaged chapters",
   "将重新请求所选章节，可能消耗大量流量。": "These chapters will be requested again and may use significant data.",
   "检查后自动修复": "Repair automatically after checking",

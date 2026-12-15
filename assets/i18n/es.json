@@ -1,4 +1,13 @@
 {
+  "本地存储基本检查通过，所需空间待确认": "Almacenamiento verificado. Espacio necesario desconocido.",
+  "本地存储检查未通过": "Error de almacenamiento",
+  "格式支持离线保存，实际可用性待确认": "Formato compatible. Disponibilidad sin verificar.",
+  "播放预检": "Comprobar reproducción",
+  "正在检查本地存储": "Comprobando almacenamiento",
+  "此线路不支持离线保存": "Esta fuente no admite descargas",
+  "不支持离线保存": "Descarga no compatible",
+  "仅支持网页播放，暂无离线下载线路": "Solo reproducción web. Sin fuente de descarga.",
+  "播放预检通过不代表支持离线下载": "La reproducción no garantiza la descarga",
   "修复异常章节": "Reparar capítulos dañados",
   "将重新请求所选章节，可能消耗大量流量。": "Se volverán a solicitar estos capítulos. Puede consumir muchos datos.",
   "检查后自动修复": "Reparar tras comprobar",

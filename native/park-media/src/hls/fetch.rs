@@ -103,11 +103,7 @@ impl HlsClient {
                 Ok((response.url, bytes))
             })
             .await
-            .map_err(|error| match error {
-                park_net::Error::Cancelled => Error::Cancelled,
-                park_net::Error::Limit => Error::Limit,
-                _ => Error::Unavailable,
-            })
+            .map_err(crate::download::net)
     }
     async fn playlist(&self, url: &Url, live: bool, token: &CancellationToken) -> Result<Playlist> {
         if token.is_cancelled() {
@@ -232,12 +228,12 @@ impl HlsClient {
         decoded
     }
     async fn candidates(&self, segment: &Segment, token: &CancellationToken) -> Result<Vec<u8>> {
-        match self.read_once(segment, token).await {
+        let mut failure = match self.read_once(segment, token).await {
             Ok(data) => return Ok(data),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(Error::Limit) => return Err(Error::Limit),
-            Err(_) => (),
-        }
+            Err(error) => error,
+        };
         if let Some(names) = segment
             .url
             .host_str()
@@ -259,11 +255,11 @@ impl HlsClient {
                     Ok(data) => return Ok(data),
                     Err(Error::Cancelled) => return Err(Error::Cancelled),
                     Err(Error::Limit) => return Err(Error::Limit),
-                    Err(_) => (),
+                    Err(error) => failure = error,
                 }
             }
         }
-        Err(Error::Unavailable)
+        Err(failure)
     }
     pub async fn segment(
         &self,

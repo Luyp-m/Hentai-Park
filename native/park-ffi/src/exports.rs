@@ -375,3 +375,38 @@ impl ProgressStore {
             .collect())
     }
 }
+
+#[cfg(test)]
+mod download_export_tests {
+    use super::*;
+    use park_storage::downloads as queue;
+    use serde_json::json;
+
+    #[test]
+    fn existing_video_remains_readable_after_manual_export_and_cancellation() {
+        let temp=tempfile::tempdir().unwrap();
+        let root=temp.path().canonicalize().unwrap();
+        let store=ProgressStore::open_library(root.join("library").to_str().unwrap().into()).unwrap();
+        let key=|| ChapterKey { source:"demo".into(),work_id:"work".into(),chapter_id:"episode".into() };
+        let bytes=b"\x00\x00\x00\x18ftypmp42";
+        {
+            let mut db=store.lock().unwrap();
+            let tx=db.transaction().unwrap();
+            queue::enqueue_chapters(&tx,"demo",&json!({"id":"work","title":"Demo","singleChapterId":"episode","mediaKind":"video"}),
+                &[json!({"id":"episode","title":"Demo"})],&root.join("downloads"),"video",None,1).unwrap();
+            tx.commit().unwrap();
+            let dir=queue::plan(&db,"demo","work").unwrap().directory;
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("demo.mp4"),bytes).unwrap();
+            queue::finish_chapter(&mut db,"demo","work","episode",bytes.len() as u64,Some("demo.mp4"),None).unwrap();
+        }
+        let export=|request| store.export_video_episode(key(),root.to_str().unwrap().into(),request);
+        let cancelled=Request::new();
+        cancelled.cancel();
+        assert!(export(cancelled).is_err());
+        let target=export(Request::new()).unwrap();
+        assert_eq!(std::fs::read(target).unwrap(),bytes);
+        assert!(export(Request::new()).is_err());
+        assert_eq!(std::fs::read(store.video_file(key()).unwrap().path).unwrap(),bytes);
+    }
+}

@@ -28,7 +28,7 @@ pub struct DownloadBook {
 impl ProgressStore {
     pub fn choose_video_download_line(&self, key: ChapterKey, lines: Arc<VideoLines>, index: u32)
         -> std::result::Result<(), StorageError> {
-        if lines.live || lines.owner != key.source
+        if !i32::try_from(index).is_ok_and(|i| lines.download_eligible(i)) || lines.owner != key.source
             || lines.episode.as_ref() != Some(&(key.work_id.clone(), key.chapter_id.clone())) {
             return Err(StorageError::InvalidDownload);
         }
@@ -94,6 +94,9 @@ impl ProgressStore {
         let choice = match (book.media.as_str(), lines, index) {
             ("video", Some(lines), Some(index)) if !lines.live && lines.owner == book.source
                 && lines.episode.as_ref() == Some(&(book.work.clone(), chapters[0].id.clone())) => {
+                if !i32::try_from(index).is_ok_and(|i| lines.download_eligible(i)) {
+                    return Err(invalid);
+                }
                 Some(park_media::download::selection(&lines.grant, index as usize, &chapters[0].id)
                     .map_err(|_| StorageError::InvalidDownload)?)
             }
@@ -556,6 +559,66 @@ mod retry_tests {
         assert!(matches!(result, Ok(42)));
         assert_eq!(attempts, 3);
         assert_eq!(delays, vec![10, 30]);
+    }
+
+    #[test]
+    fn plugin_errors_keep_their_retry_class() {
+        let error = |code| checked(json!({"ok":false,"error":{"code":code}})).unwrap_err();
+        assert!(matches!(error("NETWORK"),SourceFailure::Network));
+        assert!(matches!(error("TIMEOUT"),SourceFailure::Timeout));
+        assert!(matches!(error("CANCELLED"),SourceFailure::Cancelled));
+        assert!(matches!(error("LOGIN_REQUIRED"),SourceFailure::LoginRequired));
+    }
+
+    #[test]
+    fn offline_submission_needs_a_supported_line_but_no_playback_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let host = Arc::new(RouteHost {
+            cache: root.clone(),
+            sessions: Arc::new(Sessions::new(&root)),
+            transport: Arc::new(Transport::new(None, Transport::public_roots()).unwrap()),
+            runtime: playback_runtime().unwrap(),
+        });
+        let store = ProgressStore::open_library(root.join("library").to_str().unwrap().into()).unwrap();
+        let lines = |format: &str, live: bool| {
+            let grant = VideoSource::from_plugin(
+                &json!({"domains":["example.org"],"media":{"mode":"native","origin":"https://example.org","domains":["example.org"]}}),
+                &json!({"url":"https://example.org/demo","format":format})).unwrap();
+            Arc::new(VideoLines {
+                live, episode:Some(("work".into(),"episode".into())), web:None, owner:"demo".into(),
+                grant:vec![grant], host:host.clone(),
+            })
+        };
+        let submit = |choices| store.enqueue_download(DownloadBook {
+            source:"demo".into(),work:"work".into(),title:"Demo".into(),media:"video".into(),
+            domain:"video".into(),cover:None,single_chapter_id:Some("episode".into()),
+        },vec![crate::OfflineChapter{id:"episode".into(),title:"Demo".into()}],
+        root.join("downloads").to_str().unwrap().into(),Some(choices),Some(0));
+        let empty = Arc::new(VideoLines {
+            live:false,episode:None,web:None,owner:"demo".into(),grant:vec![],host:host.clone()
+        });
+        assert!(!empty.download_eligible(0));
+        assert!(submit(empty).is_err());
+        assert!(submit(lines("html",false)).is_err());
+        assert!(submit(lines("mp4",true)).is_err());
+        let good = lines("mp4",false);
+        assert!(!good.download_eligible(-1) && !good.download_eligible(1));
+        assert!(good.download_eligible(0));
+        submit(good).unwrap();
+        assert_eq!(store.download_row_info("demo".into(),"work".into()).unwrap().status,0);
+    }
+
+    #[test]
+    fn exhausted_network_retry_is_bounded() {
+        let mut attempts=0;
+        let result=retry_chapter::<()>(|| {
+            attempts+=1;
+            Err(park_media::Error::Timeout.into())
+        }, |_| Ok(()));
+        assert!(matches!(result, Err(SourceFailure::Timeout)));
+        assert_eq!(attempts,3);
+        assert!(matches!(SourceFailure::from(park_media::Error::Network),SourceFailure::Network));
     }
 
     #[test]

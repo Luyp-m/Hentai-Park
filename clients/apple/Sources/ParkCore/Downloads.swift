@@ -161,7 +161,11 @@ extension ProgressSession {
     guard values.isDirectory == true, fm.isWritableFile(atPath: directory.path) else {
       throw SourceFailure.Storage
     }
-    if let available = values.volumeAvailableCapacity, available <= 0 {
+    try checkDownloadCapacity(values.volumeAvailableCapacity)
+  }
+
+  static func checkDownloadCapacity(_ available: Int?) throws {
+    if let available, available <= 0 {
       throw SourceFailure.Storage
     }
   }
@@ -186,7 +190,8 @@ extension ProgressSession {
     let settings = try await preferences(DownloadPreferences.self)
     guard settings.adultConfirmed == true else { throw SiteReadError.malformed }
     let root = try downloadDirectory(configured: settings.downloadDirectory)
-    try Self.checkDownloadDestination(root)
+    do { try Self.checkDownloadDestination(root) }
+    catch { throw SourceFailure.Storage }
     let book = DownloadBook(
       source: work.source, work: work.workId, title: work.title, media: work.media,
       domain: work.contentDomain ?? "", cover: detail.cover,
@@ -268,6 +273,12 @@ extension ProgressSession {
       try? FileManager.default.removeItem(at: folder)
       throw error
     }
+  }
+
+  public func retryFailedDownloads(_ works: [LibraryWork]) async throws -> [LibraryWorkID] {
+    let targets = works.map { DownloadTarget(source: $0.source, work: $0.workId) }
+    let changed = try await run { store, _ in try store.retryFailedDownloads(targets: targets) }
+    return changed.map { LibraryWorkID(source: $0.source, work: $0.work) }
   }
 
   public func changeQueue(_ works: [LibraryWork], resume: Bool) async throws {

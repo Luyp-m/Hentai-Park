@@ -420,6 +420,12 @@ impl ProgressStore {
         )?)
     }
 
+    pub fn retry_failed_downloads(&self, targets: Vec<DownloadTarget>) -> Result<Vec<DownloadTarget>, StorageError> {
+        let keys = targets.into_iter().map(|t| (t.source, t.work)).collect::<Vec<_>>();
+        let changed = park_storage::downloads::retry_failed(&mut *self.lock()?, &keys)?;
+        Ok(changed.into_iter().map(|(source, work)| DownloadTarget { source, work }).collect())
+    }
+
     pub fn change_download_queue(&self, targets: Vec<DownloadTarget>, resume: bool) -> Result<Vec<DownloadTarget>, StorageError> {
         let keys = targets.into_iter().map(|t| (t.source, t.work)).collect::<Vec<_>>();
         let changed = park_storage::downloads::change_queue_batch(&mut *self.lock()?, &keys, resume)?;

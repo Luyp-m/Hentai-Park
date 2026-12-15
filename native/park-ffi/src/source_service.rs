@@ -105,6 +105,8 @@ impl From<park_media::Error> for SourceFailure {
     fn from(error: park_media::Error) -> Self {
         match error {
             park_media::Error::Cancelled => Self::Cancelled,
+            park_media::Error::Network => Self::Network,
+            park_media::Error::Timeout => Self::Timeout,
             park_media::Error::Storage => Self::Storage,
             _ => Self::Unavailable,
         }
@@ -317,10 +319,8 @@ impl SourceService {
                 host: self.routes.clone(),
             }));
         }
-        if result["ok"] != true {
-            return Err(SourceFailure::Unavailable);
-        }
-        self.routes.lines(source, &manifest, &result["value"], live, Some((work, chapter)), &request)
+        let value = downloads::checked(result)?;
+        self.routes.lines(source, &manifest, &value, live, Some((work, chapter)), &request)
     }
 }
 

@@ -18,6 +18,8 @@ pub use schedule::{ImageKey, ImagePool, ImageTicket, Priority, Route};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
+    Network,
+    Timeout,
     Cancelled,
     InvalidImage,
     Unavailable,

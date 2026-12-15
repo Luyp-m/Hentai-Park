@@ -249,6 +249,10 @@ impl RemoteImages {
                     let response = match result {
                         Ok(r) if r.status.is_success() => r,
                         Err(park_net::Error::Cancelled) => return Err(Error::Cancelled),
+                        Err(error) => {
+                            last = crate::download::net(error);
+                            continue;
+                        }
                         _ => {
                             last = Error::Unavailable;
                             continue;

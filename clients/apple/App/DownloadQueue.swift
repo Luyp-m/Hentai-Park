@@ -32,6 +32,14 @@ import UniformTypeIdentifiers
     (priority,constrained && !UserDefaults.standard.bool(forKey:"park.download.fullSpeed"))
   }
   private var rememberFailures = false
+  private var privateMode = true
+  func updatePrivacy(_ incognito: Bool) {
+    guard privateMode != incognito else { return }
+    privateMode = incognito
+    failures.removeAll()
+    rememberFailures = !incognito
+    revision += 1
+  }
 
   private func opaqueKey(_ id:LibraryWorkID)->String {
     let encoder = JSONEncoder()
@@ -40,9 +48,15 @@ import UniformTypeIdentifiers
     return Data(SHA256.hash(data:bytes)).base64EncodedString()
   }
   func lastFailure(_ work:LibraryWork)->String? {
+    guard work.downloadStatus == 4 else { return nil }
     if let value = failures[work.libraryID] { return value }
-    guard rememberFailures else { return nil }
+    guard rememberFailures && !privateMode else { return nil }
     return UserDefaults.standard.dictionary(forKey:failureStore)?[opaqueKey(work.libraryID)] as? String
+  }
+  func clearResolvedFailure(_ id:LibraryWorkID) {
+    if failures[id] != nil || (!privateMode && UserDefaults.standard.dictionary(forKey:failureStore)?[opaqueKey(id)] != nil) {
+      forget(id)
+    }
   }
   private func forget(_ id:LibraryWorkID) {
     failures[id] = nil
@@ -59,7 +73,8 @@ import UniformTypeIdentifiers
     guard !Task.isCancelled else { return }
     // Re-read privacy settings: a transfer can outlive a settings change.
     let privacy = try? await session?.privacySettings()
-    guard !Task.isCancelled else { return }
+    guard !Task.isCancelled, let item = try? await session?.libraryWorks().first(where: { $0.libraryID == id }),
+          item.downloadStatus == 4, item.pendingDeletion == nil, !Task.isCancelled else { return }
     rememberFailures = privacy != nil && privacy?.incognito != true
     if failures.count >= 128 && failures[id] == nil, let first = failures.keys.first {
       failures.removeValue(forKey: first)
@@ -76,7 +91,7 @@ import UniformTypeIdentifiers
     case .Unsupported: failures[id] = "不支持离线保存"
     default: failures[id] = "下载失败"
     }
-    guard rememberFailures else { return }
+    guard rememberFailures && !privateMode else { return }
     var history = UserDefaults.standard.dictionary(forKey:failureStore) ?? [:]
     let key = opaqueKey(id)
     if history.count >= 128 && history[key] == nil, let first = history.keys.first { history[first] = nil }
@@ -284,9 +299,10 @@ import UniformTypeIdentifiers
             if items.isEmpty { retryOnce.subtract(retryIDs); break guardRetry }
             try Task.checkCancellation()
             guard foreground && (!wifiOnly || self.wifi==true) && UserDefaults.standard.bool(forKey:"park.retryOnce") else { break guardRetry }
-            try await opened.changeQueue(items,resume:true)
+            let resumed = try await opened.retryFailedDownloads(items)
             retryOnce.subtract(retryIDs)
-            for item in items { forget(item.libraryID) }
+            for id in resumed { forget(id) }
+            if resumed.isEmpty { break guardRetry }
             revision += 1
             try await opened.processDownloads(library,wifi:wifi,gameGrant:{ key in await self.takeGameGrant(key) },
               scheduling:{ await self.scheduling() }, observeQueue:{ await self.changesWhileDownloading() },
@@ -307,6 +323,7 @@ import UniformTypeIdentifiers
   }
 
   private func scheduleRetry(_ id:LibraryWorkID,_ error:SourceFailure?) {
+    retryOnce.remove(id)
     guard UserDefaults.standard.bool(forKey:"park.retryOnce"), !Task.isCancelled else { return }
     switch error { case .Network,.Timeout: break; default: return }
     if retryOnce.count < 128 { retryOnce.insert(id) }
@@ -786,6 +803,9 @@ import UniformTypeIdentifiers
                 dismiss()
               } catch { self.grant = nil; failed = true }
             }
+          }.disabled(!grant.downloadEligible(index: Int32(index)))
+          if !grant.downloadEligible(index: Int32(index)) {
+            Text(tr("此线路不支持离线保存")).font(.caption).foregroundStyle(.secondary)
           }
         }
       } else if failed {
@@ -1385,6 +1405,7 @@ struct TransferReadout: View {
         if previous != live?.chapter || live == nil { rate = DownloadRate() }
         if let live { rate.sample(live.written, at: ProcessInfo.processInfo.systemUptime) }
         previous = live?.chapter
+        if ticks == 0 && record.status != 4 { queue.clearResolvedFailure(work.libraryID) }
         if info != record { info = record }
         stats = value
         if record.status != 0 && record.status != 1 { return }

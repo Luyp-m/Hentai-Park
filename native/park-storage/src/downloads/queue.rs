@@ -274,6 +274,15 @@ fn batch_eligible(item: &Value, resume: bool) -> bool {
 }
 
 pub fn change_queue_batch(db: &mut Connection, targets: &[(String, String)], resume: bool) -> Result<Vec<(String, String)>> {
+    transition_batch(db, targets, resume, false)
+}
+
+/// A delayed retry may never resume a user pause, even after a stale UI snapshot.
+pub fn retry_failed(db: &mut Connection, targets: &[(String, String)]) -> Result<Vec<(String, String)>> {
+    transition_batch(db, targets, true, true)
+}
+
+fn transition_batch(db: &mut Connection, targets: &[(String, String)], resume: bool, failed_only: bool) -> Result<Vec<(String, String)>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut changed = Vec::new();
     for (source, work) in targets {
@@ -283,7 +292,7 @@ pub fn change_queue_batch(db: &mut Connection, targets: &[(String, String)], res
             Err(Error::Unavailable) => continue,
             Err(other) => return Err(other),
         };
-        if batch_eligible(&item, resume) {
+        if batch_eligible(&item, resume) && (!failed_only || item["status"] == 4) {
             write_queue_status(&tx, &uid, &mut item, resume)?;
             changed.push((source.clone(), work.clone()));
         }
@@ -392,5 +401,63 @@ mod batch_tests {
             assert!(!batch_eligible(&json!({"status": 2, "deletingChapters": ["a"]}), resume));
             assert!(!batch_eligible(&json!({}), resume));
         }
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn paused_and_deleted_tasks_survive_stale_dispatch_and_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("queue.sqlite");
+        let mut db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE download_tasks(uid TEXT PRIMARY KEY,source TEXT,json TEXT,dir TEXT,created_at INTEGER)").unwrap();
+        let targets = ["paused","deleted","eligible","waiting"].map(|id| ("demo".to_owned(),id.to_owned()));
+        for (source, work) in &targets {
+            let tx = db.transaction().unwrap();
+            enqueue_chapters(&tx,source,&json!({"id":work,"title":"Demo"}),
+                &[json!({"id":"one","title":"One"})], &root,"novel",None,1).unwrap();
+            tx.commit().unwrap();
+            if work != "waiting" { assert!(record_failure(&mut db,source,work,None).unwrap()); }
+        }
+        let mut other = Connection::open(&path).unwrap();
+        change_status(&mut other,"demo","paused",false).unwrap();
+        delete(&mut other,"demo","deleted",&[]).unwrap();
+        assert_eq!(retry_failed(&mut db,&targets).unwrap(), vec![targets[2].clone()]);
+        drop(db);
+        drop(other);
+        let mut db = Connection::open(path).unwrap();
+        assert!(plan(&db,"demo","paused").is_err());
+        assert!(plan(&db,"demo","deleted").is_err());
+        assert!(plan(&db,"demo","eligible").is_ok());
+        let pending = plan(&db,"demo","waiting").unwrap();
+        change_status(&mut db,"demo","waiting",false).unwrap();
+        assert!(with_chapter(&mut db,"demo","waiting","one",&pending.directory,None,
+            |_| -> Result<()> { panic!("stale dispatch") }).is_err());
+        assert!(!record_failure(&mut db,"demo","waiting",None).unwrap());
+        assert!(finish_chapter(&mut db,"demo","waiting","one",4,None,None).is_err());
+        change_status(&mut db,"demo","waiting",true).unwrap();
+        assert!(plan(&db,"demo","waiting").is_ok());
+        delete(&mut db,"demo","waiting",&[]).unwrap();
+        assert!(finish_chapter(&mut db,"demo","waiting","one",4,None,None).is_err());
+        assert!(plan(&db,"demo","waiting").is_err());
+    }
+
+    #[test]
+    fn worker_ownership_and_limits_release_on_drop() {
+        let dir=tempfile::tempdir().unwrap();
+        let slot=|site,id| DownloadSlot::acquire(dir.path(),site,id,1,1).unwrap();
+        let owner=slot("demo","one").unwrap();
+        assert!(slot("demo","one").is_none());
+        assert!(slot("demo","two").is_none());
+        assert!(slot("other","one").is_none());
+        assert!(ActiveDownloads::read(dir.path()).unwrap().contains("demo","one"));
+        drop(owner);
+        assert!(!ActiveDownloads::read(dir.path()).unwrap().contains("demo","one"));
+        assert!(slot("other","one").is_some());
     }
 }

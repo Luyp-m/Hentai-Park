@@ -85,6 +85,10 @@ pub fn select<'a>(
             return Ok(s);
         }
     }
+    // A different origin with the same display name is not the selected line.
+    if selection["episode"] == episode && selection["origin"].is_string() {
+        return Err(Error::Unavailable);
+    }
     if selection["count"].as_u64() == Some(matches.len() as u64) {
         if matches.len() == 1 {
             return Ok(matches[0]);
@@ -102,11 +106,14 @@ pub fn select<'a>(
 fn io<T>(r: std::io::Result<T>) -> Result<T> {
     r.map_err(|_| Error::Storage)
 }
-fn net(e: park_net::Error) -> Error {
-    if e == park_net::Error::Cancelled {
-        Error::Cancelled
-    } else {
-        Error::Unavailable
+pub(crate) fn net(e: park_net::Error) -> Error {
+    match e {
+        park_net::Error::Network => Error::Network,
+        park_net::Error::Timeout => Error::Timeout,
+        park_net::Error::Cancelled => Error::Cancelled,
+        park_net::Error::Storage => Error::Storage,
+        park_net::Error::Limit => Error::Limit,
+        park_net::Error::Blocked | park_net::Error::Tls => Error::Unavailable,
     }
 }
 pub fn extension(s: &VideoSource, playlist: bool) -> Result<&str> {
@@ -153,6 +160,9 @@ pub(crate) fn atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 fn content_range(value: &str) -> Option<(u64, u64, u64)> {
     let (range, total) = value.strip_prefix("bytes ")?.split_once('/')?;
     let (from, to) = range.split_once('-')?;
+    if [from, to, total].iter().any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
     let from: u64 = from.parse().ok()?;
     let end = to.parse::<u64>().ok()?.checked_add(1)?;
     let total: u64 = total.parse().ok()?;
@@ -229,7 +239,7 @@ fn invalidate_resume_journal(path: &Path) -> Result<()> {
 fn invalid_file_prefix(prefix: &[u8]) -> bool {
     let text = String::from_utf8_lossy(prefix);
     let text = text.trim_start_matches('\u{feff}').trim_start();
-    text.starts_with('<') || text.starts_with('{') || text.starts_with("#EXTM3U")
+    text.starts_with('<') || text.starts_with('{') || text.starts_with('[') || text.starts_with("#EXTM3U")
 }
 
 fn invalid_file_mime(value: &str) -> bool {
@@ -255,7 +265,11 @@ async fn direct_file(
     let info = file(dir, &journal)?;
     // 同一路径的不同线路也可能共用 ETag 或 Last-Modified。只在同一逻辑选择内续传。
     let address = hash(&json!([line.url.origin().ascii_serialization(), line.url.path(), selection]).to_string());
-    let old: Value = fs::read(&info)
+    let old: Value = fs::File::open(&info).and_then(|file| {
+        let mut bytes = Vec::new();
+        file.take(4096).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
         .ok()
         .filter(|b| b.len() < 4096)
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -264,9 +278,25 @@ async fn direct_file(
         .as_str()
         .filter(|s| !s.is_empty() && old["address"] == address);
     let previous = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    // A truncated journal, missing validator or impossible size cannot be resumed.
+    let resumable = !game && previous > 0 && old["length"].as_u64().is_some_and(|n| previous < n)
+        && validator.is_some_and(|v| !v.starts_with("W/") && v.parse::<header::HeaderValue>().is_ok());
+    if !resumable {
+        invalidate_resume_journal(&info)?;
+        invalidate_resume_journal(&path)?;
+    }
+    if resumable {
+        let mut prefix = Vec::new();
+        io(io(fs::File::open(&path))?.take(4096).read_to_end(&mut prefix))?;
+        if invalid_file_prefix(&prefix) {
+            invalidate_resume_journal(&info)?;
+            invalidate_resume_journal(&path)?;
+            return Err(Error::Unavailable);
+        }
+    }
     let mut headers = line.headers.clone();
     let mut offset = 0;
-    if let Some(tag) = validator.filter(|_| previous > 0 && Some(previous) < old["length"].as_u64())
+    if let Some(tag) = validator.filter(|_| resumable)
     {
         headers.insert(
             header::RANGE,
@@ -308,7 +338,7 @@ async fn direct_file(
     }
     let mime = response.headers.get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok()).unwrap_or_default();
-    if invalid_file_mime(mime) || (game && response.status.as_u16() != 200) {
+    if invalid_file_mime(mime) {
         return Err(Error::Unavailable);
     }
     let current = response
@@ -324,13 +354,16 @@ async fn direct_file(
         })
         .unwrap_or("")
         .to_owned();
+    let declared = response.headers.get(header::CONTENT_LENGTH)
+        .map(|v| v.to_str().ok().and_then(|s| s.parse::<u64>().ok()).ok_or(Error::Unavailable))
+        .transpose()?;
     let length = match response.status.as_u16() {
         200 => {
             offset = 0;
-            response
-                .headers
-                .get(header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            if declared == Some(0) || response.headers.contains_key(header::CONTENT_RANGE) {
+                return Err(Error::Unavailable);
+            }
+            declared
         }
         206 => {
             let (from, end, length) = response
@@ -338,19 +371,41 @@ async fn direct_file(
                 .get(header::CONTENT_RANGE)
                 .and_then(|s| content_range(s.to_str().ok()?))
                 .ok_or(Error::Unavailable)?;
-            if offset != from
+            if game || declared.is_some_and(|n| n != end - from)
+                || offset != from
                 || end != length
                 || end <= from
-                || offset > 0
-                    && (Some(current.as_str()) != validator
-                        || old["length"].as_u64() != Some(length))
             {
+                return Err(Error::Unavailable);
+            }
+            if offset > 0 && (Some(current.as_str()) != validator
+                || old["length"].as_u64() != Some(length)) {
+                invalidate_resume_journal(&info)?;
+                invalidate_resume_journal(&path)?;
                 return Err(Error::Unavailable);
             }
             Some(length)
         }
+        416 if offset > 0 => {
+            invalidate_resume_journal(&info)?;
+            invalidate_resume_journal(&path)?;
+            return Err(Error::Unavailable);
+        }
         _ => return Err(Error::Unavailable),
     };
+    // Inspect the start of a replacement before discarding a resumable partial.
+    let mut first = Vec::new();
+    if offset == 0 {
+        while first.len() < 4096 {
+            let Some(chunk) = response.next_chunk().await.map_err(net)? else { break };
+            first.extend_from_slice(&chunk);
+            if length.is_some_and(|n| first.len() as u64 >= n) { break; }
+        }
+        if first.is_empty() || invalid_file_prefix(&first)
+            || length.is_some_and(|n| first.len() as u64 > n) {
+            return Err(Error::Unavailable);
+        }
+    }
     // Invalidate the old journal before truncating a partial file. A crash must not
     // leave a new partial file paired with the previous representation validator.
     if offset == 0 {
@@ -362,6 +417,7 @@ async fn direct_file(
         .truncate(offset == 0)
         .append(offset != 0)
         .open(&path))?;
+    if offset == 0 { io(output.sync_all())?; }
     atomic(
         dir,
         &journal,
@@ -370,9 +426,16 @@ async fn direct_file(
             .as_bytes(),
     )?;
     let mut last_report = None;
+    if !first.is_empty() {
+        io(output.write_all(&first))?;
+        offset = first.len() as u64;
+        if let Some(report) = progress { report(offset, length)?; }
+    }
     while let Some(data) = response.next_chunk().await.map_err(net)? {
         offset = offset.checked_add(data.len() as u64).ok_or(Error::Limit)?;
         if length.is_some_and(|n| offset > n) {
+            invalidate_resume_journal(&info)?;
+            invalidate_resume_journal(&path)?;
             return Err(Error::Unavailable);
         }
         io(output.write_all(&data))?;
@@ -383,18 +446,23 @@ async fn direct_file(
         }
     }
     if offset == 0 || length.is_some_and(|n| offset != n) {
+        if offset == 0 || current.is_empty() {
+            invalidate_resume_journal(&info)?;
+            invalidate_resume_journal(&path)?;
+        }
         return Err(Error::Unavailable);
     }
     io(output.sync_all())?;
     drop(output);
     let mut prefix = Vec::new();
-    io(io(fs::File::open(&path))?.take(64).read_to_end(&mut prefix))?;
+    io(io(fs::File::open(&path))?.take(4096).read_to_end(&mut prefix))?;
     if invalid_file_prefix(&prefix) {
         // A document response is not a valid resumable binary representation.
         io(fs::remove_file(&info))?;
         io(fs::remove_file(&path))?;
         return Err(Error::Unavailable);
     }
+    invalidate_resume_journal(&info)?;
     Ok(path)
 }
 
@@ -704,5 +772,31 @@ mod journal_reset_tests {
         fs::create_dir(&journal).unwrap();
         assert!(invalidate_resume_journal(&journal).is_err());
         assert!(journal.is_dir());
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+    #[test]
+    fn same_label_does_not_authorize_an_automatic_origin_switch() {
+        let make = |host: &str| VideoSource::from_plugin(
+            &json!({"domains":["example.org"],"media":{"mode":"native","origin":"https://example.org","domains":["example.org"]}}),
+            &json!({"url": format!("https://{host}.example.org/demo.mp4"),"label":"Demo"})).unwrap();
+        let choice = selection(&[make("a")],0,"one").unwrap();
+        assert!(select(&[make("a")], &choice, 0, "one").is_ok());
+        assert!(select(&[make("b")], &choice, 0, "one").is_err());
+    }
+    #[test]
+    fn network_policy_and_cancellation_remain_distinct() {
+        use park_net::Error as Net;
+        for (wire, media) in [
+            (Net::Network,Error::Network), (Net::Timeout,Error::Timeout),
+            (Net::Storage,Error::Storage), (Net::Cancelled,Error::Cancelled),
+            (Net::Blocked,Error::Unavailable), (Net::Tls,Error::Unavailable),
+            (Net::Limit,Error::Limit),
+        ] { assert_eq!(net(wire),media); }
+        assert!(content_range("bytes +1-2/3").is_none());
+        assert!(invalid_file_prefix(b" [1,2]"));
     }
 }

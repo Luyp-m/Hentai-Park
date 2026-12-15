@@ -90,6 +90,7 @@ def build(stage):
     package.mkdir()
     shutil.copyfile(APPLE / 'Package.swift', package / 'Package.swift')
     shutil.copytree(APPLE / 'Sources', package / 'Sources', ignore=shutil.ignore_patterns('park_ffi.swift'))
+    shutil.copytree(APPLE / 'Tests', package / 'Tests')
     swift = package / 'Sources/ParkCore/park_ffi.swift'
     shutil.copyfile(bindings / 'park_ffi.swift', swift)
     (package / 'Generated').mkdir()

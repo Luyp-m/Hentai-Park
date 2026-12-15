@@ -86,7 +86,7 @@ import SwiftUI
       HStack {
         Button(tr("取消")) { dismiss() }
         if pickingLine {
-          Button(tr("返回")) { pickingLine = false; preflight = nil; verified.removeAll(); message = nil }
+          Button(tr("返回")) { grant=nil; options=[]; pickingLine = false; preflight = nil; verified.removeAll(); message = nil }
             .disabled(preflight != nil)
         }
         Spacer()
@@ -147,7 +147,10 @@ import SwiftUI
         try await session.enqueueDownload(work: work, detail: detail, chapters: chapters, lines: grant, index: index)
         queue.didEnqueue()
         dismiss()
-      } catch { message = siteMessage(error) }
+      } catch {
+        if case .Storage? = error as? SourceFailure { destinationReady=false }
+        message = siteMessage(error)
+      }
     }
   }
 }

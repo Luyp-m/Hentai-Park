@@ -329,6 +329,7 @@ struct ParkApp: App {
             .allowsHitTesting(false).accessibilityHidden(true))
         #endif
         .onAppear {
+            downloads.updatePrivacy(access.privacy?.incognito != false)
             if access.privacy?.adultConfirmed == true { downloads.attach(windowID) }
             Task { await access.load() }
         }
@@ -548,6 +549,7 @@ private enum LibraryDestination {
             previews.forgetUpdates()
         }
         .onChange(of: access.privacy?.incognito) { _ in
+            downloads.updatePrivacy(access.privacy?.incognito != false)
             previews.reset(); previews.forgetUpdates(); siteDisplayOrder.clear()
         }
         #if os(iOS)

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 mod queue;
 pub use queue::{
-    queue_repairs, change_queue_batch, change_status, finish_chapter, plan, record_failure, video_pending, with_chapter, ActiveDownloads, DownloadPlan, DownloadSlot,
+    queue_repairs, retry_failed, change_queue_batch, change_status, finish_chapter, plan, record_failure, video_pending, with_chapter, ActiveDownloads, DownloadPlan, DownloadSlot,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -166,7 +166,9 @@ pub fn choose_video_line(db: &mut Connection, source: &str, work: &str, episode:
     let completed = data["completed"].as_array().ok_or(Error::Invalid)?;
     if data["media"] != "video" || !data["deletingChapters"].is_null()
         || !matches!(data["status"].as_i64(), Some(0 | 1 | 2 | 4))
-        || !chapters.iter().any(|c| c["id"] == episode) || completed.iter().any(|c| c == episode)
+        || !chapters.iter().any(|c| c["id"] == episode)
+        || (completed.iter().any(|c| c == episode)
+            && !data["repairChapters"].as_array().is_some_and(|ids| ids.iter().any(|id| id == episode)))
         || choice["episode"] != episode {
         return Err(Error::Invalid);
     }
