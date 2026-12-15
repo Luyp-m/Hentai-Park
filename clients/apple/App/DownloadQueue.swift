@@ -276,7 +276,7 @@ import UniformTypeIdentifiers
             }
             if items.isEmpty { retryOnce.subtract(retryIDs); break guardRetry }
             try Task.checkCancellation()
-            guard foreground && (!wifiOnly || self.wifi==true) else { break guardRetry }
+            guard foreground && (!wifiOnly || self.wifi==true) && UserDefaults.standard.bool(forKey:"park.retryOnce") else { break guardRetry }
             try await opened.changeQueue(items,resume:true)
             retryOnce.subtract(retryIDs)
             revision += 1
