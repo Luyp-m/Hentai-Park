@@ -137,6 +137,7 @@ import UniformTypeIdentifiers
   func toggle(_ work: LibraryWork, resume: Bool, fallback: ProgressSession) async {
     do {
       try await (session ?? fallback).setDownloadQueued(work, resume: resume)
+      if resume { forget(work.libraryID) }
       revision += 1
       refresh()
     } catch { failed = true }
@@ -144,6 +145,7 @@ import UniformTypeIdentifiers
 
   func change(_ works: [LibraryWork], resume: Bool, fallback: ProgressSession) async throws {
     try await (session ?? fallback).changeQueue(works, resume: resume)
+    if resume { for work in works { forget(work.libraryID) } }
     revision += 1
     refresh()
   }
