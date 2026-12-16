@@ -26,3 +26,7 @@
 | V05 交付 | BLOCKED | 修复 6659109 已同步，Release 覆盖安装并启动，U04 等待系统后台过期证据 |
 
 下一次更新需填写 U04 的系统版本、时间、过期回调及恢复结果。未达到实机签收条件前保留 BLOCKED。跨设备个人备份继续暂缓。
+
+## iOS 个人定制增量计划
+
+基线 ae82f76，检查点 checkpoint/ios-before-home-ae82f76。US01–08 P0 IN_PROGRESS → IR01–10 P0 PENDING → WR01–12 P1 PENDING → HR01–12 P1 PENDING。IR06 / U04 BLOCKED。禁止自动合入 dev。
