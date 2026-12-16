@@ -82,7 +82,19 @@ private extension Color {
     }
 }
 
+struct ShortcutLayout: Codable {
+    static let keys = ["浏览历史","作品排行","网站排行","全部站点","订阅"]
+    var order = keys
+    var hidden = Set<String>()
+    var columns = 3
+    static func read(_ data:Data) -> Self {
+        guard let value=try? JSONDecoder().decode(Self.self,from:data),
+              value.order.sorted()==keys.sorted(), (2...5).contains(value.columns) else { return Self() }
+        return value
+    }
+}
 struct DiscoveryActions: View {
+    @AppStorage("park.shortcuts.v1") private var shortcutData=Data()
     let tr: (String) -> String
     let search: () -> Void
     let history: () -> Void
@@ -103,12 +115,17 @@ struct DiscoveryActions: View {
                     .background(.regularMaterial, in: Capsule())
                     .overlay(Capsule().stroke(Color.secondary.opacity(0.15)))
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .top), count: size.isAccessibilitySize ? 2 : 4), spacing: 14) {
-                shortcut("浏览历史", "clock.arrow.circlepath", .indigo, history)
-                shortcut("作品排行", "chart.bar.fill", .orange, charts)
-                if let board { shortcut("网站排行","globe",.blue,board) }
-                shortcut("全部站点", "square.grid.2x2.fill", .teal, sites)
-                shortcut("订阅", "bell.fill", .pink, subscriptions)
+            let layout = ShortcutLayout.read(shortcutData)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .top), count: size.isAccessibilitySize ? 2 : layout.columns), spacing: 14) {
+                ForEach(layout.order.filter { !layout.hidden.contains($0) },id:\.self) { key in
+                    switch key {
+                    case "浏览历史": shortcut(key, "clock.arrow.circlepath", .indigo, history)
+                    case "作品排行": shortcut(key, "chart.bar.fill", .orange, charts)
+                    case "网站排行": if let board { shortcut(key,"globe",.blue,board) }
+                    case "全部站点": shortcut(key, "square.grid.2x2.fill", .teal, sites)
+                    default: shortcut(key, "bell.fill", .pink, subscriptions)
+                    }
+                }
             }
         }.buttonStyle(.plain).padding(.bottom, 5)
             .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)

@@ -782,7 +782,13 @@ private enum LibraryDestination {
             let damaged = index == 2 && !downloadSelection.offlineOnly && (downloadSelection.status == nil || downloadSelection.status == 4)
                 ? rows.filter { $0.invalidDownload && downloadSelection.matches($0) && downloadSelection.matchesKind($0) } : []
             List {
-                Text(access.tr(labels[index])).parkHeading()
+                if index == 0 {
+                    HStack {
+                        Text(access.tr(labels[index])).parkHeading()
+                        Spacer()
+                        HomeBlocks(order:$blocks,hidden:$hiddenBlocks,works:rows,privateMode:access.privacy?.incognito != false,tr:access.tr)
+                    }.listRowSeparator(.hidden)
+                } else { Text(access.tr(labels[index])).parkHeading() }
                 if index == 2 {
                     if let session = model.session {
                         Picker(access.tr("下载"), selection: Binding(get: { downloadMode }, set: { mode in
@@ -817,10 +823,7 @@ private enum LibraryDestination {
                     Text(access.tr("下载失败"))
                     Button(access.tr("重试")) { downloads.refresh(); retry += 1 }
                 }
-                if index == 0 {
-                    HomeBlocks(order:$blocks,hidden:$hiddenBlocks,works:rows,privateMode:access.privacy?.incognito != false,tr:access.tr)
-                }
-                ForEach(index == 0 ? HomeBlocks.list(blocks).filter { !hiddenBlocks.contains($0) } : ["h"], id: \.self) { block in
+                ForEach(index == 0 ? HomeBlocks.visible(blocks, hiddenBlocks) : ["h"], id: \.self) { block in
                 if index == 0 && block == "l" {
                     if let session = model.session, access.privacy?.incognito == false {
                         LaterShelf(session:session,locale:access.locale,tr:access.tr)
@@ -1966,6 +1969,7 @@ private struct HomeRefresh: ViewModifier {
     let capabilities: ([InstalledSite]) -> Void
     let open: (InstalledSite) -> Void
     @State private var sites: [InstalledSite] = []
+    @State private var loadedSites = false
     @State private var failed = false
     @State private var attempt = 0
     @SceneStorage("park.home.dimension") private var dimension = "all"
@@ -2005,6 +2009,7 @@ private struct HomeRefresh: ViewModifier {
 
     var body: some View {
         Section(header: Text(tr("首页兴趣")).font(.headline).textCase(nil)) {
+            DisclosureGroup(tr("编辑")) {
             HStack {
                 TranslationControls(page: translation, tr: tr)
                 Spacer()
@@ -2028,7 +2033,17 @@ private struct HomeRefresh: ViewModifier {
                 Text(tr("音频")).tag("voice")
                 Text(tr("其他")).tag("other")
             }.pickerStyle(.menu).disabled(saving)
+            }
             if failed { Button(tr("站点加载失败，请重试")) { attempt += 1 } }
+            if !loadedSites && !failed { ProgressView() }
+            if !failed && loadedSites && !categories.contains(where: { entry in
+                (interests.isEmpty || interests.contains(entry.id)) && sites.contains(where:{ ($0.isBrowsableSite && $0.category == entry.id) || $0.offersReference(in:entry.id) })
+            }) {
+                Text(tr("暂无内容")).foregroundColor(.secondary)
+                if dimension != "all" || media != "all" {
+                    Button(tr("全部")) { save(dimension:"all",media:"all") }
+                } else { Button(tr("刷新")) { attempt += 1 } }
+            }
             ForEach(categories) { option in
                 let rows = displayOrder.ordered(sites.filter { $0.isBrowsableSite && $0.category == option.id })
                 let catalogs = displayOrder.ordered(sites.filter { $0.offersReference(in: option.id) })
@@ -2100,6 +2115,7 @@ private struct HomeRefresh: ViewModifier {
                 expanded = Set(settings.homeExpandedDomains ?? [])
                 hidden = Set(settings.homeHiddenSources ?? [])
                 sites = values
+                loadedSites = true
                 capabilities(values)
                 failed = false
             } catch { if !Task.isCancelled { failed = true } }
@@ -3343,9 +3359,11 @@ private struct AppleSettingsForm<Content: View>: View {
     let tr:(String)->String
     let initial:[String]
     let done:([String])->Void
-    @AppStorage("park.preview.limit") private var limit = 6
-    @AppStorage("park.preview.width") private var width = 128
-    @AppStorage("park.home.muted") private var mutedData=Data()
+    @State private var limit = 6
+    @State private var width = 128
+    @State private var mutedData=Data()
+    @State private var reset=false
+    @State private var clearMuted=false
     @State private var ids = [String]()
     @State private var busy = false
     @State private var failed = false
@@ -3358,13 +3376,17 @@ private struct AppleSettingsForm<Content: View>: View {
                     do {
                         let json = String(decoding:try JSONEncoder().encode(ids),as:UTF8.self)
                         try await session.setPreference("domainOrder",json:json)
+                        let defaults = UserDefaults.standard
+                        defaults.set(limit,forKey:"park.preview.limit")
+                        defaults.set(width,forKey:"park.preview.width")
+                        if clearMuted { defaults.set(Data(),forKey:"park.home.muted") }
                         done(ids)
                     } catch { failed = true }
                 }
             }.padding(.horizontal)
             if failed { Text(tr("保存失败，请重试")) }
             List {
-                if !mutedData.isEmpty { Button(tr("不感兴趣")+" · "+tr("重置")) { mutedData=Data() } }
+                if !mutedData.isEmpty { Button(tr("不感兴趣")+" · "+tr("重置")) { mutedData=Data(); clearMuted=true } }
                 Stepper(tr("预览")+" · \(limit)",value:$limit,in:2...12,step:2)
                 Stepper(tr("图片")+" · \(width) pt",value:$width,in:112...192,step:16)
                 ForEach(ids,id:\.self) { id in
@@ -3379,17 +3401,29 @@ private struct AppleSettingsForm<Content: View>: View {
                         }
                     }.buttonStyle(.borderless)
                 }.onMove { ids.move(fromOffsets:$0,toOffset:$1) }
-                Button(tr("重置")) { ids=discoveryDomains(order:[],dimension:"all",media:"all"); limit=6; width=128 }
+                Button(tr("重置")) { reset=true }
+                    .confirmationDialog(tr("首页布局"),isPresented:$reset) {
+                        Button(tr("重置"),role:.destructive) { ids=discoveryDomains(order:[],dimension:"all",media:"all"); limit=6; width=128 }
+                    }
             }
         }.disabled(busy).interactiveDismissDisabled(busy)
-         .onAppear { ids=discoveryDomains(order:initial,dimension:"all",media:"all") }
+         .onAppear {
+            let defaults = UserDefaults.standard
+            limit=defaults.object(forKey:"park.preview.limit") as? Int ?? 6
+            width=defaults.object(forKey:"park.preview.width") as? Int ?? 128
+            mutedData=defaults.data(forKey:"park.home.muted") ?? Data()
+            ids=discoveryDomains(order:initial,dimension:"all",media:"all") }
     }
 }
 
 private struct HomeBlocks:View {
-    static let original="ldrhf"
+    static let original="dhrlf"
     static func list(_ value:String)->[String] {
         (value.count == original.count && Set(value)==Set(original) ? value : original).map { String($0) }
+    }
+    static func visible(_ value:String,_ excluded:String)->[String] {
+        let result = list(value).filter { !excluded.contains($0) }
+        return result.isEmpty ? ["d"] : result
     }
     @Binding var order:String
     @Binding var hidden:String
@@ -3397,23 +3431,72 @@ private struct HomeBlocks:View {
     let privateMode:Bool
     let tr:(String)->String
     @State private var editing=false
+    @State private var confirming=false
+    @State private var draft = [String]()
+    @State private var excluded = Set<String>()
+    @AppStorage("park.shortcuts.v1") private var shortcutData=Data()
+    @State private var shortcuts=ShortcutLayout()
+    @State private var undo: ([String],Set<String>,ShortcutLayout)?
     private let labels=["l":"稍后看","d":"搜索","r":"最近访问","h":"继续看","f":"推荐"]
+    private func begin() {
+        shortcuts=ShortcutLayout.read(shortcutData)
+        draft=Self.list(order)
+        excluded=Set(draft.filter { hidden.contains($0) })
+        undo=nil
+        editing=true
+    }
     var body:some View {
-        Button { editing=true } label:{ Label(tr("首页布局"),systemImage:"slider.horizontal.3") }
+        Button(action:begin) { Label(tr("编辑"),systemImage:"slider.horizontal.3").labelStyle(.iconOnly).frame(minWidth:44,minHeight:44) }
+        .buttonStyle(.borderless)
         .parkPanel(isPresented:$editing) {
             VStack {
-                ParkSheetTitle(title:tr("首页布局"),closeLabel:tr("完成")) { editing=false }.padding(.horizontal)
+                HStack {
+                    Button(tr("取消")) { editing=false }
+                    Spacer()
+                    Text(tr("首页布局")).font(.headline)
+                    Spacer()
+                    Button(tr("完成")) {
+                        guard Set(draft)==Set(Self.list(Self.original)), excluded.count < draft.count else { return }
+                        guard let data=try? JSONEncoder().encode(shortcuts) else { return }
+                        shortcutData=data
+                        order=draft.joined()
+                        hidden=excluded.sorted().joined()
+                        editing=false
+                    }.disabled(excluded.count == draft.count)
+                }.padding()
                 List {
-                    ForEach(Self.list(order),id:\.self) { code in
-                        Toggle(tr(labels[code] ?? ""),isOn:Binding(get:{ !hidden.contains(code) },set:{ visible in
-                            hidden=hidden.replacingOccurrences(of:code,with:"") + (visible ? "" : code)
+                    ForEach(draft,id:\.self) { code in
+                        Toggle(tr(labels[code] ?? ""),isOn:Binding(get:{ !excluded.contains(code) },set:{ visible in
+                            undo=(draft,excluded,shortcuts)
+                            if visible { excluded.remove(code) } else { excluded.insert(code) }
                         }))
                     }.onMove { indices,to in
-                        var items=Self.list(order)
-                        items.move(fromOffsets:indices,toOffset:to)
-                        order=items.joined()
+                        undo=(draft,excluded,shortcuts)
+                        draft.move(fromOffsets:indices,toOffset:to)
                     }
-                    Button(tr("重置")) { order=Self.original; hidden="" }
+                    Section(header:Text(tr("快捷入口"))) {
+                        Stepper(tr("每行数量")+" · "+String(shortcuts.columns),value:$shortcuts.columns,in:2...5)
+                        ForEach(shortcuts.order,id:\.self) { key in
+                            if !privateMode || key != "网站排行" {
+                                Toggle(tr(key),isOn:Binding(get:{ !shortcuts.hidden.contains(key) },set:{ show in
+                                    undo=(draft,excluded,shortcuts)
+                                    if show { shortcuts.hidden.remove(key) } else { shortcuts.hidden.insert(key) }
+                                }))
+                            }
+                        }.onMove { indices,to in
+                            undo=(draft,excluded,shortcuts)
+                            shortcuts.order.move(fromOffsets:indices,toOffset:to)
+                        }.moveDisabled(privateMode)
+                    }
+                    if let previous=undo {
+                        Button(tr("撤销")) { draft=previous.0; excluded=previous.1; shortcuts=previous.2; undo=nil }
+                    }
+                    Button(tr("重置")) { confirming=true }
+                        .confirmationDialog(tr("首页布局"),isPresented:$confirming) {
+                            Button(tr("重置"),role:.destructive) {
+                                undo=(draft,excluded,shortcuts); draft=Self.list(Self.original); excluded=[]; shortcuts=ShortcutLayout()
+                            }
+                        }
                     if !privateMode {
                         Section(header:Text(tr("个人统计"))) {
                             Text(tr("收藏")+" · \(works.filter(\.favorite).count)")
