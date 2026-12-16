@@ -1058,7 +1058,7 @@ struct VisitMeter: ViewModifier {
             let token = UUID()
             let store = PersonalSites.shared
             await Task.yield()
-            guard !Task.isCancelled, await store.begin(token) else { return }
+            guard !Task.isCancelled, await store.begin(token,site:active) else { return }
             do {
                 while !Task.isCancelled {
                     try await Task.sleep(nanoseconds:30_000_000_000)
@@ -1088,8 +1088,8 @@ struct VisitMeter: ViewModifier {
         (try? JSONDecoder().decode(Set<String>.self,from:favorites)) ?? []
     }
     @AppStorage("park.usage.hidden") private var hidden = ""
-    @State private var mode = 0
-    @State private var days = 30
+    @SceneStorage("park.rank.mode") private var mode = 0
+    @SceneStorage("park.rank.days") private var days = 30
     @State private var kind = 0
     @State private var category = ""
     @State private var available = true
@@ -1174,6 +1174,9 @@ struct VisitMeter: ViewModifier {
                                  changed:{ revision += 1 },signedIn:{ selected = nil })
             }
         }
+        .onChange(of:allowed) { visible in
+            if !visible { details=nil; selected=nil; items=nil; previous=[:]; sites=[:]; legacy=false }
+        }
         .task(id:query) { await load() }
     }
 
@@ -1224,10 +1227,12 @@ struct VisitMeter: ViewModifier {
             let now = Date()
             let current = try await PersonalSites.shared.rows(days:days,date:now)
             let past = try await PersonalSites.shared.rows(days:days,previous:true,date:now)
+            let noDownloads = Set(catalog.filter { $0.mediaType == "live" || $0.mediaType == "onlineGame" }.map(\.key))
+            let noStars = Set(catalog.filter { !$0.detail && !$0.album && !$0.nativeVideo }.map(\.key))
             let mode = mode, days = days
             let result = await Task.detached {
-                [SiteMetric.ranked(current.filter { visible.contains($0.id) },by:mode,now:now.timeIntervalSince1970,browser:web.union(saved)),
-                 SiteMetric.ranked(past.filter { visible.contains($0.id) },by:mode,now:(Calendar.current.date(byAdding:.day,value:-days,to:now) ?? now).timeIntervalSince1970,browser:web.union(saved))]
+                [SiteMetric.ranked(current.filter { visible.contains($0.id) },by:mode,now:now.timeIntervalSince1970,browser:web.union(saved),noStars:noStars,noDownloads:noDownloads),
+                 SiteMetric.ranked(past.filter { visible.contains($0.id) },by:mode,now:(Calendar.current.date(byAdding:.day,value:-days,to:now) ?? now).timeIntervalSince1970,browser:web.union(saved),noStars:noStars,noDownloads:noDownloads)]
             }.value
             try Task.checkCancellation()
             sites = map; items = result[0]; previous = Dictionary(uniqueKeysWithValues:result[1].map { ($0.id,$0.rank) })

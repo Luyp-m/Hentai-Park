@@ -39,6 +39,12 @@ public actor PersonalSites {
     private var db: OpaquePointer?
     private var allowed = false
     private var epoch = UUID()
+    private var pages = [(UUID,String,Bool)]()
+    private var globalPrivate = false
+    public func privacy(_ restricted: Bool) {
+        globalPrivate = restricted
+        recompute()
+    }
     private var lease: UUID?
     private var started = 0.0
     private var counted = false
@@ -60,11 +66,14 @@ public actor PersonalSites {
     public func window(_ id:UUID, revision:UInt64, active:Bool, restricted:Bool) {
         guard revision > (windows[id]?.0 ?? 0) else { return }
         windows[id] = (revision,active,restricted)
-        configure(windows.values.contains { $0.1 } && !windows.values.contains { $0.2 })
+        recompute()
+    }
+    private func recompute() {
+        configure(!globalPrivate && windows.values.contains { $0.1 } && !windows.values.contains { $0.2 })
     }
     func configure(_ active: Bool) {
         guard allowed != active else { return }
-        if !active { lease = nil }
+        if !active { lease = nil; pages.removeAll() }
         allowed = active
         epoch = UUID()
     }
@@ -106,6 +115,7 @@ public actor PersonalSites {
     }
     public func clear() throws {
         epoch = UUID()
+        pages.removeAll()
         lease = nil
         try open()
         try execute("BEGIN")
@@ -116,18 +126,34 @@ public actor PersonalSites {
             try execute("COMMIT")
         } catch { try? execute("ROLLBACK"); throw error }
     }
-    public func begin(_ token: UUID) -> Bool {
+    public func begin(_ token: UUID, site:String) -> Bool {
         guard allowed, !Task.isCancelled else { return false }
+        if let prior = pages.last {
+            flush(prior.0,site:prior.1,end:false)
+            pages[pages.count-1].2 = counted
+        }
+        pages.append((token,site,false))
         counted = false
         lease = token
         started = ProcessInfo.processInfo.systemUptime
         return true
     }
     public func flush(_ token: UUID, site: String, end: Bool) {
-        guard lease == token, allowed else { return }
+        guard allowed else { return }
+        guard lease == token else {
+            if end { pages.removeAll { $0.0 == token } }
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         let elapsed = now - started
-        if end { lease = nil }
+        defer {
+            if end {
+                pages.removeAll { $0.0 == token }
+                lease=pages.last?.0
+                counted=pages.last?.2 ?? false
+                started=now
+            }
+        }
         guard elapsed >= 2 || counted else { return }
         do {
             try interval(site, elapsed:elapsed, end:Date(), first:!counted)

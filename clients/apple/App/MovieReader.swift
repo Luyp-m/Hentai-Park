@@ -1254,6 +1254,7 @@ struct MovieReader: View {
     .onChange(of: playback.player) { player in
       if (immersive || !tracks.isEmpty || playlistPermission != nil) && playOnOpen && !obscured && phase == .active { player?.play() }
     }
+    .modifier(VisitMeter(id: incognito || playback.player == nil || obscured ? "" : key.source))
     .onChange(of: phase) { if $0 != .active { leavingForeground() } else {syncVoiceControls()} }
     .onReceive(NotificationCenter.default.publisher(for:.parkPlaybackFocusClaimed)) { event in
       if let owner=event.object as? MoviePlayback, owner === playback { syncVoiceControls() }

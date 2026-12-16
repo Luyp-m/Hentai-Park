@@ -189,7 +189,13 @@ struct ParkApp: App {
         do {
             let session = try await ProgressSession.openApplicationLibrary()
             do {
-                try await session.setIncognito(enabled)
+                if enabled { await PersonalSites.shared.privacy(true) }
+                do { try await session.setIncognito(enabled) }
+                catch {
+                    await PersonalSites.shared.privacy(privacy?.incognito != false)
+                    throw error
+                }
+                await PersonalSites.shared.privacy(enabled)
                 privacy = try await session.privacySettings()
             } catch { await session.close(); throw error }
             await session.close()
@@ -3389,7 +3395,7 @@ private struct HomeBlocks:View {
     }
     static func visible(_ value:String,_ excluded:String)->[String] {
         let result = list(value).filter { !excluded.contains($0) }
-        return result
+        return !value.contains("u") && result == ["u"] ? [] : result
     }
     @Binding var order:String
     @Binding var hidden:String
@@ -3416,13 +3422,14 @@ private struct HomeBlocks:View {
     let tr:(String)->String
     @State private var editing=false
     @State private var confirming=false
-    @State private var draft = [String]()
+    @State private var draft = HomePolicy.order("")
     @State private var excluded = Set<String>()
     @AppStorage("park.shortcuts.v1") private var shortcutData=Data()
     @State private var shortcuts=ShortcutLayout()
     @State private var undo: ([String],Set<String>,ShortcutLayout)?
     private let labels=["u":"常用网站","l":"稍后看","d":"搜索","r":"最近访问","h":"继续看","f":"推荐"]
-    private func begin() {
+    private func begin() { editing=true }
+    private func prepareDraft() {
         let defaults=UserDefaults.standard
         limit=defaults.object(forKey:"park.preview.limit") as? Int ?? 6
         frequent=defaults.object(forKey:"park.frequent.limit") as? Int ?? 6
@@ -3439,7 +3446,6 @@ private struct HomeBlocks:View {
         draft=Self.list(order)
         excluded=Set(draft.filter { hidden.contains($0) })
         undo=nil
-        editing=true
     }
     private func save() {
         guard !saving,let session,let prefs=access.privacy,excluded.count < draft.count else { return }
@@ -3542,6 +3548,7 @@ private struct HomeBlocks:View {
                     Button(tr("完成"),action:save).disabled(excluded.count == draft.count || session == nil)
                 }.padding()
                 List {
+                    Section(header:Text(tr("首页布局"))) {
                     ForEach(draft,id:\.self) { code in
                         Toggle(tr(labels[code] ?? ""),isOn:Binding(get:{ !excluded.contains(code) },set:{ visible in
                             undo=(draft,excluded,shortcuts)
@@ -3550,6 +3557,7 @@ private struct HomeBlocks:View {
                     }.onMove { indices,to in
                         undo=(draft,excluded,shortcuts)
                         draft.move(fromOffsets:indices,toOffset:to)
+                    }
                     }
                     Section(header:Text(tr("快捷入口"))) {
                         Stepper(tr("每行数量")+" · "+String(shortcuts.columns),value:$shortcuts.columns,in:2...5)
@@ -3588,7 +3596,7 @@ private struct HomeBlocks:View {
                 #if os(iOS)
                 .environment(\.editMode,.constant(.active))
                 #endif
-            }.disabled(saving).interactiveDismissDisabled(saving)
+            }.onAppear { prepareDraft() }.disabled(saving).interactiveDismissDisabled(saving)
             .task {
                 guard let session, let library=InstalledSources.library else { return }
                 do {

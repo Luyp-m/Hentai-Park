@@ -2314,7 +2314,8 @@ private enum DetailDestination: Hashable, Identifiable {
     }.parkRoute(item: $relatedWork) { selected in
       AnyView(SiteDetails(session: session, library: library, site: site, workId: selected.id, preview: selected,
         locale: locale, incognito: incognito, tr: tr, close: { relatedWork = nil }).id(selected.id))
-    }.task(id: attempt) {
+    }.modifier(VisitMeter(id: incognito || detail == nil || chapter != nil || relatedWork != nil ? "" : site.key))
+    .task(id: attempt) {
       guard detail == nil else { return }
       problem = nil
       do {
