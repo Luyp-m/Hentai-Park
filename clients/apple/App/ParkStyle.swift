@@ -59,6 +59,7 @@ struct ParkBack: View {
 }
 
 struct ParkLink: View {
+    @ScaledMetric(relativeTo:.body) private var iconEdge:CGFloat = 32
     let title: String
     let symbol: String
     let tone: Color
@@ -67,7 +68,7 @@ struct ParkLink: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: symbol).font(.body.weight(.semibold)).foregroundColor(.white)
-                    .frame(width: 32, height: 32).background(tone.gradientFallback, in: RoundedRectangle(cornerRadius: 9))
+                    .frame(width: iconEdge, height: iconEdge).background(tone.gradientFallback, in: RoundedRectangle(cornerRadius: 9))
                     .accessibilityHidden(true)
                 Text(title).foregroundColor(.primary).fixedSize(horizontal:false,vertical:true)
                 Spacer(minLength:4)

@@ -98,6 +98,7 @@ enum InstalledSources {
   @State private var sites: [InstalledSite]?
   @State private var chosen: InstalledSite?
   @State private var returnKey:String?
+  @ScaledMetric(relativeTo:.headline) private var monogram:CGFloat = 38
   private func favoriteIDs(_ host:String) -> Set<String> {
     let key = host.lowercased()
     return ["custom:" + key, "web:" + key]
@@ -193,7 +194,7 @@ enum InstalledSources {
             } label: {
               HStack(spacing: 12) {
                 Text(String((site.name ?? site.key).prefix(1))).font(.headline).foregroundColor(.accentColor)
-                  .frame(width: 38, height: 38).background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                  .frame(width: monogram, height: monogram).background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                   .accessibilityHidden(true)
                 VStack(alignment: .leading) {
                   HStack {
@@ -205,7 +206,7 @@ enum InstalledSources {
                     if site.nativeVideo { Label(tr("视频"),systemImage:"play.rectangle") }
                     if site.album { Label(tr("相册"), systemImage: "photo") }
                     if site.homepage != nil { Label(tr("打开原站"), systemImage: "globe") }
-                  }.font(.caption).foregroundColor(.secondary)
+                  }.labelStyle(.iconOnly).font(.caption).foregroundColor(.secondary)
                   if site.accountRequired { Label(tr("需要登录"),systemImage:"person.crop.circle").font(.caption) }
                   if !site.enabled { Text(tr("未启用")).font(.caption) }
                   if site.unavailable == true { Text(tr("站点加载失败，请重试")).font(.caption).foregroundColor(.secondary) }
