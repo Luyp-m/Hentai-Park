@@ -33,8 +33,14 @@ import UniformTypeIdentifiers
   }
   private var rememberFailures = false
   private var privateMode = true
+  private var attempts = [LibraryWorkID: UUID]()
+  private func beginAttempt(_ id: LibraryWorkID) {
+    attempts[id] = UUID()
+  }
   func updatePrivacy(_ incognito: Bool) {
     guard privateMode != incognito else { return }
+    attempts.removeAll()
+    retryOnce.removeAll()
     privateMode = incognito
     failures.removeAll()
     rememberFailures = !incognito
@@ -49,6 +55,7 @@ import UniformTypeIdentifiers
   }
   func lastFailure(_ work:LibraryWork)->String? {
     guard work.downloadStatus == 4 else { return nil }
+    guard !privateMode else { return nil }
     if let value = failures[work.libraryID] { return value }
     guard rememberFailures && !privateMode else { return nil }
     return UserDefaults.standard.dictionary(forKey:failureStore)?[opaqueKey(work.libraryID)] as? String
@@ -68,13 +75,17 @@ import UniformTypeIdentifiers
     await session?.currentTransfer(id)
   }
 
-  private func recordFailure(_ id: LibraryWorkID, _ reason: SourceFailure?) async {
+  private func recordFailure(_ id: LibraryWorkID, _ reason: SourceFailure?, retry: Bool = false) async {
+    guard let token = attempts[id] else { return }
     if case .Cancelled? = reason { return }
     guard !Task.isCancelled else { return }
     // Re-read privacy settings: a transfer can outlive a settings change.
     let privacy = try? await session?.privacySettings()
     guard !Task.isCancelled, let item = try? await session?.libraryWorks().first(where: { $0.libraryID == id }),
-          item.downloadStatus == 4, item.pendingDeletion == nil, !Task.isCancelled else { return }
+          item.downloadStatus == 4, item.pendingDeletion == nil, !Task.isCancelled, attempts[id] == token else { return }
+    attempts[id] = nil
+    if retry { scheduleRetry(id, reason) }
+    guard !privateMode, privacy?.incognito == false else { return }
     rememberFailures = privacy != nil && privacy?.incognito != true
     if failures.count >= 128 && failures[id] == nil, let first = failures.keys.first {
       failures.removeValue(forKey: first)
@@ -83,6 +94,9 @@ import UniformTypeIdentifiers
     case .Network, .Connection, .Dns: failures[id] = "网络连接失败"
     case .Timeout, .ReceiveTimeout: failures[id] = "下载超时"
     case .Storage: failures[id] = "下载存储错误"
+    case .NotFound: failures[id] = "内容不存在或已被删除"
+    case .AccessDenied: failures[id] = "访问受限，请在原站检查权限"
+    case .FirewallBlocked: failures[id] = "站点拒绝了当前网络的访问，请更换网络或代理后重试"
     case .LoginRequired: failures[id] = "需要登录"
     case .Configuration: failures[id] = "站点设置无效"
     case .ConfirmationRequired: failures[id] = "需要确认访问"
@@ -155,6 +169,7 @@ import UniformTypeIdentifiers
   func toggle(_ work: LibraryWork, resume: Bool, fallback: ProgressSession) async {
     do {
       try await (session ?? fallback).setDownloadQueued(work, resume: resume)
+      attempts[work.libraryID] = nil
       retryOnce.remove(work.libraryID)
       if resume { forget(work.libraryID) }
       revision += 1
@@ -165,6 +180,7 @@ import UniformTypeIdentifiers
   func change(_ works: [LibraryWork], resume: Bool, fallback: ProgressSession) async throws {
     try await (session ?? fallback).changeQueue(works, resume: resume)
     for work in works {
+      attempts[work.libraryID] = nil
       retryOnce.remove(work.libraryID)
       if resume { forget(work.libraryID) }
     }
@@ -193,6 +209,7 @@ import UniformTypeIdentifiers
   func remove(_ work: LibraryWork, fallback: ProgressSession) async throws {
     defer { revision += 1 }
     try await (session ?? fallback).removeDownload(work)
+    attempts[work.libraryID] = nil
     retryOnce.remove(work.libraryID)
     forget(work.libraryID)
     refresh()
@@ -203,12 +220,14 @@ import UniformTypeIdentifiers
     defer { revision += 1 }
     if remove {
       try await library.removeInvalidDownloadRecord(work)
+      attempts[work.libraryID] = nil
       retryOnce.remove(work.libraryID)
       forget(work.libraryID)
       refresh()
     }
     else {
       try await library.retryDownloadRecord(work)
+      attempts[work.libraryID] = nil
       retryOnce.remove(work.libraryID)
       forget(work.libraryID)
       refresh()
@@ -288,9 +307,8 @@ import UniformTypeIdentifiers
         if !UserDefaults.standard.bool(forKey:"park.retryOnce") { retryOnce.removeAll() }
         try await opened.processDownloads(library, wifi: wifi, gameGrant: { key in
           await self.takeGameGrant(key)
-        }, scheduling:{ await self.scheduling() }, observeQueue: { await self.changesWhileDownloading() }, reportFailure: { id, error in
-          await self.recordFailure(id, error)
-          await self.scheduleRetry(id,error)
+        }, scheduling:{ await self.scheduling() }, observeQueue: { await self.changesWhileDownloading() }, beginAttempt: { await self.beginAttempt($0) }, reportFailure: { id, error in
+          await self.recordFailure(id, error, retry: true)
         }) {
           await self.downloadChanged()
         }
@@ -312,7 +330,7 @@ import UniformTypeIdentifiers
             revision += 1
             try await opened.processDownloads(library,wifi:wifi,gameGrant:{ key in await self.takeGameGrant(key) },
               scheduling:{ await self.scheduling() }, observeQueue:{ await self.changesWhileDownloading() },
-              reportFailure:{ id,error in await self.recordFailure(id,error) }) { await self.downloadChanged() }
+              beginAttempt: { await self.beginAttempt($0) }, reportFailure:{ id,error in await self.recordFailure(id,error) }) { await self.downloadChanged() }
           }
         }
       } catch { if !Task.isCancelled { failed = true } }
@@ -321,6 +339,7 @@ import UniformTypeIdentifiers
       queueChanges = nil
       session = nil
       worker = nil
+      attempts.removeAll()
       #if os(iOS)
         endAllowance()
       #endif

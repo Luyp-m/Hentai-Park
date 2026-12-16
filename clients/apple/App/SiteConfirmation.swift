@@ -9,6 +9,7 @@ func siteMessage(_ error: Error) -> String {
   case VisitResult.dismissed: return "已取消"
   case VisitResult.reviewed: return "请核对原站操作结果"
   case SourceFailure.FirewallBlocked: return "站点拒绝了当前网络的访问，请更换网络或代理后重试"
+  case SourceFailure.NotFound: return "内容不存在或已被删除"
   case SourceFailure.AccessDenied: return "访问受限，请在原站检查权限"
   case SourceFailure.Timeout, SourceFailure.ReceiveTimeout: return "请求超时"
   case SourceFailure.Network, SourceFailure.Connection: return "网络连接失败"

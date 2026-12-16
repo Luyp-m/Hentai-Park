@@ -1098,7 +1098,7 @@ extension ProgressSession {
     }
     let source = topItems + decodedSections.flatMap(\.items)
     let file = directory.appendingPathComponent("park/settings.json")
-    let (items, sections): ([SiteWork], [SiteWorkPage.Section]) = try await run { _, _ in
+    let (items, sections): ([SiteWork], [SiteWorkPage.Section]) = try await run { [decodedSections] _, _ in
       if revealBlocked {
         let grouped = decodedSections.map { SiteWorkPage.Section(id: $0.id, title: $0.title, items: $0.items) }
         return (source, grouped)

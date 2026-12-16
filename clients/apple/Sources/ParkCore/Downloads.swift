@@ -403,6 +403,7 @@ extension ProgressSession {
     _ library: SourceLibrary, wifi: Bool, gameGrant: @escaping @Sendable ([String]) async -> GameLinks? = { _ in nil },
     scheduling: @escaping @Sendable () async -> (LibraryWorkID?,Bool) = { (nil,false) },
     observeQueue: (@Sendable () async -> AsyncStream<Void>)? = nil,
+    beginAttempt: @escaping @Sendable (LibraryWorkID) async -> Void = { _ in },
     reportFailure: @escaping @Sendable (LibraryWorkID, SourceFailure?) async -> Void = { _, _ in },
     changed: @escaping @Sendable () async -> Void
   ) async throws {
@@ -464,6 +465,8 @@ extension ProgressSession {
           running += 1
           group.addTask {
             do {
+              await beginAttempt(id)
+              try Task.checkCancellation()
               let done = try await self.download(library, id: id, sites: limits.sites, works: limits.works, pages: limits.pages)
               return .finished(id, done)
             } catch where Task.isCancelled { throw CancellationError() }
