@@ -270,6 +270,7 @@ enum ParkWebAddress {
   }
   @Published var page: WKWebView?
   @Published var address: URL?
+  @Published private(set) var displayed = false
   @Published var loading = false
   @Published var failure: String?
   @Published var pending: URL?
@@ -307,6 +308,7 @@ enum ParkWebAddress {
     if mode == 0 { bypass = false }
     ephemeral = site == nil || site.map { shield.lifetime($0) == -1 } == true
     blocked = false
+    displayed = false
     address = url
     failure = nil
     guard !shield.cleaning, ParkWebAddress.valid(url), let host = url.host?.lowercased() else { stopUnsafe(); return }
@@ -417,7 +419,8 @@ enum ParkWebAddress {
   }
   func webView(_ web: WKWebView, didCommit navigation: WKNavigation!) { address = web.url }
   func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
-    loading = false; address = web.url
+    guard web === page else { return }
+    loading = false; address = web.url; displayed = true
   }
   func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
     loading = false
@@ -543,8 +546,9 @@ private struct SiteSurface: UIViewRepresentable {
   let canRestore:Bool
   let restore:()->Void
   private var visitID: String {
-    guard !covered, !browser.blocked, browser.failure == nil,
+    guard browser.displayed, !covered, !browser.blocked, browser.failure == nil,
           let site, let host=url.host?.lowercased(), browser.address?.host?.lowercased() == host else { return "" }
+    if site.hasPrefix("custom:") && BrowserCatalog.hosts.contains(host) { return "web:" + host }
     return site.hasPrefix("custom:") ? "custom:" + host : site
   }
   @StateObject private var browser = SiteWindow()
@@ -735,14 +739,6 @@ struct CustomSiteList: View {
           Button { selection = Entry(id: site) } label: { Label(URL(string: site)?.host ?? site, systemImage: "globe") }
         }.onDelete { offsets in
           var next = sites; next.remove(atOffsets: offsets); saved = next.joined(separator: "\n")
-        }
-        Section(header: Text(tr("仅网页浏览"))) {
-          ForEach(BrowserCatalog.hosts, id: \.self) { host in
-            if let url = BrowserCatalog.origin(host),
-               !sites.contains(where: { URL(string:$0)?.host?.lowercased() == host }) {
-              ParkWebLink(title: host, url: url, site: incognito ? nil : "web:" + host, tr: tr)
-            }
-          }
         }
       }
     }.padding().parkPanel(item: $selection) { entry in

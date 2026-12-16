@@ -98,6 +98,48 @@ enum InstalledSources {
   @State private var sites: [InstalledSite]?
   @State private var chosen: InstalledSite?
   @State private var customSites = false
+  @AppStorage("park.custom.web.origins") private var savedOrigins = ""
+  private var browserHosts: [String] {
+    #if os(iOS)
+    let saved = incognito ? [] : savedOrigins.split(separator:"\n").compactMap { URL(string:String($0))?.host?.lowercased() }
+    let keys = incognito ? Set<String>() : pinned
+    let hosts = Set(BrowserCatalog.hosts).union(saved).filter {
+      siteQuery.isEmpty || $0.localizedCaseInsensitiveContains(siteQuery)
+    }
+    return hosts.sorted { lhs,rhs in
+      let l = keys.contains(browserID(lhs)), r = keys.contains(browserID(rhs))
+      return l == r ? lhs < rhs : l
+    }
+    #else
+    return []
+    #endif
+  }
+  #if os(iOS)
+  private func browserID(_ host:String) -> String {
+    (BrowserCatalog.hosts.contains(host) ? "web:" : "custom:") + host
+  }
+  private var browserRows: some View {
+    Section(header: Text(tr("仅网页浏览"))) {
+      ForEach(browserHosts,id:\.self) { host in
+        if let url = ParkWebAddress.origin(host) {
+          let key = browserID(host)
+          HStack {
+            ParkWebLink(title:host,url:url,site:incognito ? nil : key,tr:tr)
+            if pinned.contains(key) && !incognito { Image(systemName:"star.fill").foregroundColor(.orange) }
+          }.contextMenu {
+            if !incognito {
+              Button(tr(pinned.contains(key) ? "取消收藏":"加入收藏")) {
+                var changed = pinned
+                if changed.contains(key) { changed.remove(key) } else { changed.insert(key) }
+                if let value = try? JSONEncoder().encode(changed) { pinnedData=value }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  #endif
   @State private var siteQuery = ""
   @AppStorage("park.favoriteSites") private var pinnedData = Data()
   private var pinned: Set<String> { (try? JSONDecoder().decode(Set<String>.self, from: pinnedData)) ?? [] }
@@ -136,8 +178,9 @@ enum InstalledSources {
               || $0.key.localizedCaseInsensitiveContains(siteQuery)
           }
           let matches = available.filter { favorites.contains($0.key) } + available.filter { !favorites.contains($0.key) }
-          if matches.isEmpty { ParkEmpty(title:tr(siteQuery.isEmpty ? "暂无内容" : "没有结果")) }
-          List(matches) { site in
+          if matches.isEmpty && browserHosts.isEmpty { ParkEmpty(title:tr(siteQuery.isEmpty ? "暂无内容" : "没有结果")) }
+          List {
+            ForEach(matches) { site in
             Button {
               siteFocus = false; searchOnly = false; chosen = site
             } label: {
@@ -186,6 +229,10 @@ enum InstalledSources {
                 }
               }))
             }
+            }
+            #if os(iOS)
+            if !browserHosts.isEmpty { browserRows }
+            #endif
           }.parkList().parkDismissKeyboard().refreshable { retry += 1 }
         } else {
           ParkPlaceholder()
