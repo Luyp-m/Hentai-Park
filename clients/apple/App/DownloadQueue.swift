@@ -543,6 +543,7 @@ import UniformTypeIdentifiers
       #endif
       ParkLocalSearch(text: $selection.query, prompt: tr("搜索"), tr: tr)
         .onChange(of: selection.query) { _ in selection.finish() }
+      DisclosureGroup {
       options
       Toggle(tr("离线可用"), isOn: $selection.offlineOnly).onChange(of: selection.offlineOnly) { _ in
         selection.finish()
@@ -555,6 +556,9 @@ import UniformTypeIdentifiers
           Text(tr(label)).tag(Optional(kind))
         }
       }.pickerStyle(.menu).onChange(of: selection.kind) { _ in selection.finish() }
+      } label: {
+        Label(tr("筛选与排序"),systemImage: selection.kind != nil || selection.offlineOnly || selection.bySize ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+      }
       let counts = Dictionary(grouping: allWorks.filter {
         ($0.downloaded || $0.invalidDownload) && selection.matches($0) && selection.matchesKind($0)
         && (!selection.offlineOnly || (!$0.invalidDownload && !$0.chapters.isEmpty && $0.pendingDeletion == nil))
@@ -567,7 +571,9 @@ import UniformTypeIdentifiers
       }.pickerStyle(.menu).onChange(of: selection.status) { _ in selection.finish() }
       if selection.selecting {
         HStack {
-          Button(tr("全选")) { selection.selected = Set(works.map(\.libraryID)) }
+          let keys = Set(works.map(\.libraryID))
+          let all = !keys.isEmpty && keys.isSubset(of:selection.selected)
+          Button(tr(all ? "取消全选" : "全选")) { selection.selected = all ? [] : keys }.disabled(keys.isEmpty)
           Spacer()
           Text("\(selection.selected.count) / \(works.count)").monospacedDigit().foregroundColor(.secondary)
         }.buttonStyle(.borderless)

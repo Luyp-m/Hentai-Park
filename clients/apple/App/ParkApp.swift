@@ -454,6 +454,7 @@ private final class LibraryModel: ObservableObject {
     private var generation = UUID()
 
     func refresh() async {
+        generation = UUID()
         let current = generation
         failed = false
         do {
@@ -506,6 +507,7 @@ private enum LibraryDestination {
     @StateObject private var downloadSelection = DownloadSelection()
     @State private var pendingDownloadRefresh: Task<Void, Never>?
     @State private var homeRefresh = 0
+    @State private var editRequest = 0
     @State private var interactionSources = Set<String>()
     @StateObject private var historyUndo=HistoryUndo()
     @StateObject private var siteDisplayOrder = SiteDisplayOrder()
@@ -813,6 +815,7 @@ private enum LibraryDestination {
             Text(access.tr("加载失败"))
             Button(access.tr("重试")) { retry += 1 }
         } else if let rows = model.works {
+            let home = HomePolicy.visible(blocks,hidden:hiddenBlocks,personal:access.privacy?.incognito == false)
             let filtered = index == 1 ? shelf.rows(rows) : index == 2 ? downloadSelection.rows(rows) : rows.filter { $0.historyMs != nil && !model.hiddenHistory.contains($0.libraryID) && !historyUndo.hides($0) }
             let damaged = index == 2 && !downloadSelection.offlineOnly && (downloadSelection.status == nil || downloadSelection.status == 4)
                 ? rows.filter { $0.invalidDownload && downloadSelection.matches($0) && downloadSelection.matchesKind($0) } : []
@@ -821,7 +824,7 @@ private enum LibraryDestination {
                     HStack {
                         Text(access.tr(labels[index])).parkHeading()
                         Spacer()
-                        HomeBlocks(order:$blocks,hidden:$hiddenBlocks,session:model.session,access:access,refresh:$homeRefresh,works:rows,privateMode:access.privacy?.incognito != false,tr:access.tr)
+                        HomeBlocks(order:$blocks,hidden:$hiddenBlocks,session:model.session,access:access,refresh:$homeRefresh,works:rows,privateMode:access.privacy?.incognito != false,tr:access.tr,editRequest:editRequest)
                     }.listRowSeparator(.hidden)
                 } else { Text(access.tr(labels[index])).parkHeading() }
                 if index == 2 {
@@ -858,20 +861,20 @@ private enum LibraryDestination {
                     Text(access.tr("下载失败"))
                     Button(access.tr("重试")) { downloads.refresh(); retry += 1 }
                 }
-                if index == 0 && !HomeBlocks.visible(blocks,hiddenBlocks).contains("d") {
+                if index == 0 && !home.contains("d") {
                     Button { destination = .search } label: { Label(access.tr("搜索"),systemImage:"magnifyingglass") }
-                    if HomeBlocks.visible(blocks,hiddenBlocks).isEmpty {
+                    if home.isEmpty {
                         Text(access.tr("暂无内容")+" · "+access.tr("首页布局"))
                     }
                 }
-                ForEach(index == 0 ? HomeBlocks.visible(blocks, hiddenBlocks) : ["h"], id: \.self) { block in
+                ForEach(index == 0 ? home : ["h"], id: \.self) { block in
                 if index == 0 && block == "l" {
                     if let session = model.session, access.privacy?.incognito == false {
                         LaterShelf(session:session,locale:access.locale,tr:access.tr)
                     }
                 }
                 if block == "u",access.privacy?.incognito == false,let session=model.session {
-                    FrequentSites(session:session,tr:access.tr) { destination = .site($0) }
+                    FrequentSites(session:session,tr:access.tr,edit:{ editRequest += 1 }) { destination = .site($0) }
                 }
                 if block == "r",access.privacy?.incognito == false, let session=model.session {
                     RecentSites(session:session,tr:access.tr) { destination = .site($0) }
@@ -903,7 +906,7 @@ private enum LibraryDestination {
                     }
                 }
                 if block == "h" {
-                Section(header: Text(access.tr(index == 0 ? "继续看" : labels[index]))) {
+                Section(header: Text(access.tr(index == 0 ? "继续看" : labels[index])).onLongPressGesture { if index == 0 { editRequest += 1 } }) {
                     if index == 2, let session=model.session {
                         GameQueueRows(session:session,media:downloadSelection.kind,status:downloadSelection.status,offlineOnly:downloadSelection.offlineOnly,
                                       query:downloadSelection.query,bySize:downloadSelection.bySize,
@@ -1115,7 +1118,13 @@ private enum LibraryDestination {
     }
 
     private func leaveChapter() {
-        if destination != nil { destination = nil; retry += 1 }
+        guard let current = destination else { return }
+        destination = nil
+        switch current {
+        case .settings, .categories, .manageSites, .chapter, .work, .tavernHistory, .updates, .recordings, .localTavern:
+            retry += 1
+        default: break // Favorites, history and downloads publish their own changes.
+        }
     }
 
     private func showDetails(_ work:LibraryWork){
@@ -3385,6 +3394,7 @@ private struct AppleSettingsForm<Content: View>: View {
 @MainActor private struct FrequentSites: View {
     let session:ProgressSession
     let tr:(String)->String
+    let edit:()->Void
     let open:(InstalledSite)->Void
     @Environment(\.usageAllowed) private var enabled
     @State private var rows=[InstalledSite]()
@@ -3397,7 +3407,7 @@ private struct AppleSettingsForm<Content: View>: View {
     var body:some View {
         Group {
             if enabled && !rows.isEmpty {
-                Section(header:Text(tr("常用网站"))) {
+                Section(header:Text(tr("常用网站")).onLongPressGesture(perform:edit)) {
                     ParkFilterStrip {
                         ForEach(rows.prefix(count),id:\.key) { site in Button(site.name ?? site.key) { open(site) } }
                     }
@@ -3434,10 +3444,6 @@ private struct HomeBlocks:View {
     static func list(_ value:String)->[String] {
         HomePolicy.order(value)
     }
-    static func visible(_ value:String,_ excluded:String)->[String] {
-        let result = list(value).filter { !excluded.contains($0) }
-        return !value.contains("u") && result == ["u"] ? [] : result
-    }
     @Binding var order:String
     @Binding var hidden:String
     let session:ProgressSession?
@@ -3462,6 +3468,7 @@ private struct HomeBlocks:View {
     let works:[LibraryWork]
     let privateMode:Bool
     let tr:(String)->String
+    var editRequest=0
     @State private var editing=false
     @State private var confirming=false
     @State private var draft = HomePolicy.order("")
@@ -3588,6 +3595,7 @@ private struct HomeBlocks:View {
         Button(action:begin) { Label(tr("编辑"),systemImage:"slider.horizontal.3").labelStyle(.iconOnly).frame(minWidth:44,minHeight:44) }
         .buttonStyle(.borderless)
         .onLongPressGesture { begin() }
+        .onChange(of:editRequest) { _ in begin() }
         .parkPanel(isPresented:$editing) {
             VStack {
                 HStack {

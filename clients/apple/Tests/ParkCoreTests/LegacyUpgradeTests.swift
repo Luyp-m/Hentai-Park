@@ -119,6 +119,36 @@ INSERT INTO chapters(source,work_id,chapter_id,title,sort) VALUES ('fixture','bo
      await reopened.close()
    }
  }
+ func testPrivateHomePreservesOriginalOrder() {
+   XCTAssertEqual(HomePolicy.visible("hufldr",hidden:"",personal:false),["f","d"])
+   XCTAssertEqual(HomePolicy.visible("hufldr",hidden:"fd",personal:false),[])
+   XCTAssertEqual(HomePolicy.visible("hufldr",hidden:"fd",personal:true),["h","u","l","r"])
+ }
+ func testDamagedAndNewerStoresRemainIntact() async throws {
+   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+   defer { try? FileManager.default.removeItem(at:root) }
+   for version in [0,11] {
+     let dir = root.appendingPathComponent(String(version))
+     let park = dir.appendingPathComponent("park")
+     try FileManager.default.createDirectory(at:park,withIntermediateDirectories:true)
+     let url = park.appendingPathComponent("park.db")
+     if version == 0 {
+       try Data(repeating:0x42,count:1024).write(to:url)
+     } else {
+       var db:OpaquePointer?
+       XCTAssertEqual(sqlite3_open(url.path,&db),SQLITE_OK)
+       XCTAssertEqual(sqlite3_exec(db,"PRAGMA user_version=11; CREATE TABLE demo(id INTEGER);",nil,nil,nil),SQLITE_OK)
+       sqlite3_close(db)
+     }
+     let original = try Data(contentsOf:url)
+     do {
+       let unexpected = try await ProgressSession.open(directory:dir)
+       await unexpected.close()
+       XCTFail("Unexpected database accepted")
+     } catch {}
+     XCTAssertEqual(try Data(contentsOf:url),original)
+   }
+ }
  func testHomePinDoesNotChangeRank() {
    let a = SiteMetric(id:"a",values:[4,0,0,0,1],last:1)
    let b = SiteMetric(id:"b",values:[1,0,0,0,1],last:2)

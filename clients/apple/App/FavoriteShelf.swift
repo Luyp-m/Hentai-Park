@@ -409,7 +409,7 @@ private extension View {
 
     @ViewBuilder private func title(_ work: LibraryWork, selected: Bool) -> some View {
         if options.selecting { Label(work.title, systemImage: selected ? "checkmark.circle.fill" : "circle") }
-        else { Text(work.title) }
+        else { Text(work.title).lineLimit(options.grid ? 3 : nil).fixedSize(horizontal:false,vertical:true) }
     }
 }
 
@@ -716,6 +716,10 @@ enum DownloadTileAction: Equatable {
             if options.selecting {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: ParkGap.s) {
+                        let all = !visible.isEmpty && targets.count == visible.count
+                        ParkFilterPill(label:tr(all ? "取消全选" : "全选"),selected:all,icon:"checkmark.circle") {
+                            options.selected = all ? [] : Set(visible.map(\.libraryID))
+                        }.disabled(visible.isEmpty)
                         ParkFilterPill(label: tr("取消选择"), selected: false, icon: "xmark") {
                             options.finishSelection()
                         }
@@ -750,6 +754,7 @@ enum DownloadTileAction: Equatable {
                     .padding(.horizontal, ParkGap.page)
                 }
             } else {
+                DisclosureGroup(tr("管理")) {
                 ParkFilterStrip {
                     if let library=InstalledSources.library {
                         BatchInspection(session:session,library:library,works:visible,tr:tr)
@@ -765,6 +770,11 @@ enum DownloadTileAction: Equatable {
                         }.pickerStyle(.menu)
                     }
                 }.buttonStyle(.borderless)
+                HStack {
+                    action("批量选择") { options.selecting = true }
+                    action("管理分类", manageCategories)
+                }
+                }
                 if searching || !options.term.isEmpty {
                     HStack {
                         ParkLocalSearch(text: $options.term, prompt: tr("搜索"), tr: tr)
@@ -796,8 +806,6 @@ enum DownloadTileAction: Equatable {
                         draft = options.display; searchDraft = options.term; categoryDraft = options.category
                         failed = false; panel = .filters
                     }
-                    action("批量选择") { options.selecting = true }
-                    action("管理分类", manageCategories)
                 }
             }
             if failed {

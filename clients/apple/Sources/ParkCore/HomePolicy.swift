@@ -8,6 +8,10 @@ public enum HomePolicy {
         let items = saved.filter { known.contains($0) && seen.insert($0).inserted }
         return (items.isEmpty ? known : items + known.filter { !seen.contains($0) }).map(String.init)
     }
+    public static func visible(_ saved:String, hidden:String, personal:Bool) -> [String] {
+        let result=order(saved).filter { !hidden.contains($0) && (personal || $0 == "d" || $0 == "f") }
+        return !saved.contains("u") && result == ["u"] ? [] : result
+    }
     public static func state(started: Bool, loaded: Bool, enabled: Int, matching: Int, failed: Bool, offline: Bool, hidden: Bool) -> State {
         if hidden { return .hidden }
         if !started { return .initial }
