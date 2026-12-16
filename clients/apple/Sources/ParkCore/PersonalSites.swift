@@ -43,9 +43,9 @@ public actor PersonalSites {
     deinit { sqlite3_close(db) }
     public func configure(_ active: Bool) {
         guard allowed != active else { return }
+        if !active { lease = nil }
         allowed = active
         epoch = UUID()
-        lease = nil
     }
     public func ticket() -> UUID? { allowed ? epoch : nil }
     private func execute(_ sql: String, _ args: [String] = [], read: (OpaquePointer) -> Void = { _ in }) throws {
@@ -89,7 +89,7 @@ public actor PersonalSites {
         } catch { try? execute("ROLLBACK"); throw error }
     }
     public func begin(_ token: UUID) -> Bool {
-        guard allowed else { return false }
+        guard allowed, !Task.isCancelled else { return false }
         lease = token
         started = ProcessInfo.processInfo.systemUptime
         return true

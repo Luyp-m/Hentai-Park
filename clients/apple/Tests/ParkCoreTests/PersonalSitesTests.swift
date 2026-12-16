@@ -38,4 +38,40 @@ final class PersonalSitesTests: XCTestCase {
         XCTAssertEqual(ranked.first?.score,100)
         XCTAssertTrue(SiteMetric.ranked(rows,by:4,now:100,browser:[]).isEmpty)
     }
+    func testPeriodStressAndIsolation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = PersonalSites(root:root)
+        await store.configure(true)
+        let key = await store.ticket()
+        let now = Date()
+        let start = Date()
+        for i in 0..<1000 {
+            let date = Calendar.current.date(byAdding:.day,value:-(i % 100),to:now)!
+            try await store.record("demo-\(i)",seconds:5,ticket:key,date:date)
+        }
+        let query = Date()
+        for n in [1,7,30,90,0] {
+            let result = try await store.rows(days:n,date:now)
+            XCTAssertEqual(result.count, n == 0 ? 1000 : 10*n)
+            let sorted = SiteMetric.ranked(result,by:0,now:now.timeIntervalSince1970,browser:[])
+            XCTAssertEqual(sorted.count,result.count)
+        }
+        let file = root.appendingPathComponent("PersonalSites/activity.sqlite")
+        let size = try file.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+        print("Usage fixture write=\(query.timeIntervalSince(start)) query=\(Date().timeIntervalSince(query)) bytes=\(size)")
+        try await store.clear()
+        try await store.record("old",seconds:5,ticket:key)
+        let empty = try await store.rows(days:0)
+        XCTAssertTrue(empty.isEmpty)
+    }
+
+    func testRuntimeClassification() {
+        let cases: [(SourceFailure, AppleReadOutcome)] = [
+            (.LoginRequired,.login),(.AccessDenied,.blocked),(.NotFound,.notFound),
+            (.FirewallBlocked,.blocked),(.ConfirmationRequired,.confirmation),
+            (.Timeout,.timeout),(.Cancelled,.cancelled)
+        ]
+        for (error,outcome) in cases { XCTAssertEqual(AppleReadOutcome(error:error),outcome) }
+    }
 }
