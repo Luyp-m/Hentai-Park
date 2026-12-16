@@ -1081,6 +1081,12 @@ struct VisitMeter: ViewModifier {
     @Environment(\.usageAllowed) private var allowed
     @AppStorage("park.usage.disabled") private var disabled = false
     @AppStorage("park.custom.web.origins") private var custom = ""
+    @AppStorage("park.favoriteSites") private var favorites = Data()
+    @AppStorage("park.usage.pinned") private var pinned = ""
+    @State private var details: SiteMetric?
+    private var stars: Set<String> {
+        (try? JSONDecoder().decode(Set<String>.self,from:favorites)) ?? []
+    }
     @AppStorage("park.usage.hidden") private var hidden = ""
     @State private var mode = 0
     @State private var days = 30
@@ -1126,7 +1132,11 @@ struct VisitMeter: ViewModifier {
                     if failed { Button(tr("重试")) { revision += 1 } }
                     else if let items {
                         if items.isEmpty { Button(tr("全部站点")) { browse() } }
-                        ForEach(items) { item in row(item) }
+                        if let first = items.first(where:{ $0.id == pinned }) {
+                            Label(tr("置顶"), systemImage:"pin.fill").font(.caption)
+                            row(first)
+                        }
+                        ForEach(items.filter { $0.id != pinned }) { item in row(item) }
                     } else { ProgressView() }
                 }
                 Section(header:Text(tr("数据管理"))) {
@@ -1137,9 +1147,23 @@ struct VisitMeter: ViewModifier {
         }
         .confirmationDialog(tr("个人统计"),isPresented:$clearing) {
             Button(tr("清空"),role:.destructive) { Task {
-                do { try await PersonalSites.shared.clear(); items = []; revision += 1 }
+                do { try await PersonalSites.shared.clear(); hidden = ""; pinned = ""; items = []; revision += 1 }
                 catch { failed = true }
             } }
+        }
+        .parkPanel(item:$details) { item in
+            VStack {
+                ParkSheetTitle(title:tr("详情"),closeLabel:tr("完成")) { details = nil }
+                if allowed {
+                    Text(sites[item.id]?.name ?? item.id).font(.headline)
+                    Text(tr("最近访问"))
+                    Text(Date(timeIntervalSince1970:item.last),style:.date)
+                    Text(tr("浏览时长")+" · "+String(Int(item.values[1]))+" s")
+                    Text(tr("访问次数")+" · "+String(Int(item.values[0])))
+                    Text(tr("收藏")+" · "+String(Int(item.values[2])))
+                    Text(tr("下载")+" · "+String(Int(item.values[3])))
+                }
+            }.padding()
         }
         .parkPanel(isPresented:$legacy) {
             WebsiteDirectory(session:session,locale:locale,tr:tr) { legacy = false }
@@ -1159,6 +1183,7 @@ struct VisitMeter: ViewModifier {
         let difference = previous[item.id].map { $0 - item.rank }
         return VStack(alignment:.leading) {
             HStack {
+                Image(systemName:stars.contains(item.id) ? "star.fill" : (site == nil ? "globe":"square.stack")).foregroundColor(.secondary)
                 Text("#\(item.rank)").monospacedDigit()
                 if let site {
                     Button(site.name ?? site.key) { open(site) }.disabled(!site.enabled || site.unavailable == true)
@@ -1172,6 +1197,13 @@ struct VisitMeter: ViewModifier {
             }
             Text("\(tr("访问次数")) \(Int(item.values[0])) · \(Int(item.values[1])) s · ★ \(Int(item.values[2])) · ↓ \(Int(item.values[3]))").font(.caption).foregroundColor(.secondary)
         }.contextMenu {
+            Button(tr("详情")) { details = item }
+            Button(tr(pinned == item.id ? "取消置顶":"置顶")) { pinned = pinned == item.id ? "" : item.id }
+            Button(tr(stars.contains(item.id) ? "取消收藏":"加入收藏")) {
+                var updated = stars
+                if updated.contains(item.id) { updated.remove(item.id) } else { updated.insert(item.id) }
+                if let data=try? JSONEncoder().encode(updated) { favorites = data }
+            }
             if let site { Button(tr("站点设置")) { selected = site } }
             Button(tr("隐藏")) { hidden += item.id + "\n" }
         }
