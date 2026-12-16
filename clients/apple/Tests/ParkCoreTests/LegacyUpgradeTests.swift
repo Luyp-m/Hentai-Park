@@ -108,5 +108,23 @@ INSERT INTO chapters(source,work_id,chapter_id,title,sort) VALUES ('fixture','bo
    let kept=try await s.isFavorite(source:"fixture",work:"book")
    XCTAssertTrue(kept)
    await s.close()
+   for _ in 0..<2 {
+     let reopened = try await ProgressSession.open(directory:dir)
+     let favorite = try await reopened.isFavorite(source:"fixture",work:"book")
+     let positions = try await reopened.historyPositionsByWork()
+     let grid = try await reopened.historyGrid()
+     XCTAssertTrue(favorite)
+     XCTAssertEqual(positions.count,1)
+     XCTAssertTrue(grid)
+     await reopened.close()
+   }
+ }
+ func testHomePinDoesNotChangeRank() {
+   let a = SiteMetric(id:"a",values:[4,0,0,0,1],last:1)
+   let b = SiteMetric(id:"b",values:[1,0,0,0,1],last:2)
+   let rows = SiteMetric.ranked([a,b],by:1,now:3,browser:[])
+   XCTAssertEqual(SiteMetric.display(rows,pin:"b").map { $0.rank },[2,1])
+   XCTAssertEqual(SiteMetric.display(rows,pin:"missing",recent:true).first?.id,"b")
+   XCTAssertEqual(rows.first?.id,"a")
  }
 }

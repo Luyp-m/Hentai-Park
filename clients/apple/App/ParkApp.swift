@@ -3359,6 +3359,8 @@ private struct AppleSettingsForm<Content: View>: View {
     @State private var failed=false
     @State private var retry=0
     @AppStorage("park.usage.hidden") private var hidden=""
+    @AppStorage("park.usage.pinned") private var pin=""
+    @AppStorage("park.frequent.mode") private var mode=1
     @AppStorage("park.frequent.limit") private var count=6
     var body:some View {
         Group {
@@ -3370,15 +3372,22 @@ private struct AppleSettingsForm<Content: View>: View {
                 }
             }
             if enabled && failed { Button(tr("重试")) { retry += 1 } }
-        }.task(id:"\(enabled)-\(retry)-\(hidden)") {
-            rows=[]; failed=false
+        }.task(id:"\(enabled)-\(retry)-\(hidden)-\(pin)-\(mode)") {
+            failed=false
+            if !enabled { rows=[] }
             guard enabled, let library=InstalledSources.library else { return }
             do {
                 let sites=try await session.sites(library)
                 let data=try await PersonalSites.shared.rows(days:30)
                 let excluded=Set(hidden.split(separator:"\n").map(String.init))
+                let sort = mode, pinned = pin
                 let ranked=await Task.detached {
-                    SiteMetric.ranked(data,by:1,now:Date().timeIntervalSince1970,browser:[])
+                    let available = Set(sites.filter { $0.enabled && $0.unavailable != true }.map(\.key)).subtracting(excluded)
+                    let filtered = data.filter { available.contains($0.id) }
+                    let ordered = sort == 2 ? filtered : SiteMetric.ranked(filtered,by:sort,now:Date().timeIntervalSince1970,browser:[],
+                        noStars:Set(sites.filter { !$0.detail && !$0.album && !$0.nativeVideo }.map(\.key)),
+                        noDownloads:Set(sites.filter { $0.mediaType == "live" || $0.mediaType == "onlineGame" }.map(\.key)))
+                    return SiteMetric.display(ordered,pin:pinned,recent:sort == 2)
                 }.value
                 try Task.checkCancellation()
                 let byKey=Dictionary(sites.filter { $0.enabled && $0.unavailable != true && !excluded.contains($0.key) }.map { ($0.key,$0) },uniquingKeysWith:{a,_ in a})
@@ -3405,6 +3414,7 @@ private struct HomeBlocks:View {
     @State private var limit=6
     @State private var width=128
     @State private var frequent=6
+    @State private var frequentMode=1
     @State private var promote=true
     @State private var clearMuted=false
     @State private var ids=[String]()
@@ -3432,10 +3442,11 @@ private struct HomeBlocks:View {
     private func prepareDraft() {
         let defaults=UserDefaults.standard
         limit=defaults.object(forKey:"park.preview.limit") as? Int ?? 6
+        frequentMode=defaults.object(forKey:"park.frequent.mode") as? Int ?? 1
         frequent=defaults.object(forKey:"park.frequent.limit") as? Int ?? 6
         width=defaults.object(forKey:"park.preview.width") as? Int ?? 128
         promote=defaults.object(forKey:"park.promoteAuthors") as? Bool ?? true
-        clearMuted=false; saveFailed=false
+        clearMuted=false; saveFailed=false; sources=[]; sourceError=false
         let prefs=access.privacy
         dimension=prefs?.homeDimension ?? "all"; media=prefs?.homeMedia ?? "all"
         ids=discoveryDomains(order:prefs?.domainOrder ?? [],dimension:"all",media:"all")
@@ -3476,6 +3487,7 @@ private struct HomeBlocks:View {
                 let defaults=UserDefaults.standard
                 defaults.set(limit,forKey:"park.preview.limit")
                 defaults.set(width,forKey:"park.preview.width")
+                defaults.set(frequentMode,forKey:"park.frequent.mode")
                 defaults.set(frequent,forKey:"park.frequent.limit")
                 defaults.set(promote,forKey:"park.promoteAuthors")
                 if clearMuted { defaults.set(Data(),forKey:"park.home.muted") }
@@ -3517,7 +3529,13 @@ private struct HomeBlocks:View {
             Section(header:Text(tr("预览"))) {
                 Stepper(tr("预览")+" · "+String(limit),value:$limit,in:2...12,step:2)
                 Stepper(tr("图片")+" · "+String(width)+" pt",value:$width,in:112...192,step:16)
-                if !privateMode { Stepper(tr("常用网站")+" · "+String(frequent),value:$frequent,in:2...12) }
+                if !privateMode {
+                    Picker(tr("常用网站"),selection:$frequentMode) {
+                        Text(tr("综合排行")).tag(0)
+                        Text(tr("访问次数")).tag(1)
+                        Text(tr("最近访问")).tag(2)
+                    }
+                    Stepper(tr("常用网站")+" · "+String(frequent),value:$frequent,in:2...12) }
                 Toggle(tr("不感兴趣")+" · "+tr("重置"),isOn:$clearMuted)
                 ForEach(ids,id:\.self) { id in
                     HStack {

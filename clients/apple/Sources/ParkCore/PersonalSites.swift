@@ -9,6 +9,15 @@ public struct SiteMetric: Sendable, Identifiable {
     public var score = 0.0
     public var rank = 0
 
+    public static func display(_ rows:[SiteMetric], pin:String, recent:Bool = false) -> [SiteMetric] {
+        var result = recent ? rows.sorted { $0.last == $1.last ? $0.id < $1.id : $0.last > $1.last } : rows
+        if let index = result.firstIndex(where: { $0.id == pin }), index != 0 {
+            let item = result.remove(at:index)
+            result.insert(item,at:0)
+        }
+        return result
+    }
+
     public static func ranked(_ rows: [SiteMetric], by mode: Int, now: Double, browser: Set<String>, noStars:Set<String> = [], noDownloads:Set<String> = []) -> [SiteMetric] {
         guard (0...5).contains(mode) else { return [] }
         let peaks = (0..<4).map { i in max(1, rows.map { log1p($0.values[i]) }.max() ?? 0) }
