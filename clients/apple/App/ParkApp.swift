@@ -778,18 +778,36 @@ private enum LibraryDestination {
             List {
                 Text(access.tr(labels[index])).parkHeading()
                 Section {
-                    #if os(iOS)
-                    SigningStatus(tr: access.tr)
-                    ParkDiagnostics(tr: access.tr, queue: downloads, order: siteDisplayOrder)
-                    #endif
-                    ParkLink(title: access.tr("应用设置"), symbol: "gearshape.fill", tone: .gray) { destination = .settings }
-                    ParkLink(title: access.tr("站点管理"), symbol: "globe", tone: .blue) { destination = .manageSites }
+                    if access.privacy?.incognito == false {
+                        ParkLink(title:access.tr("浏览历史"),symbol:"clock.fill",tone:.orange) { openHistory(.all) }
+                        ParkLink(title:access.tr("订阅更新"),symbol:"bell.fill",tone:.pink) { destination = .subscriptions }
+                    }
                     ParkLink(title: access.tr("角色卡与世界书"), symbol: "books.vertical.fill", tone: .indigo) { destination = .localTavern }
                 }
+                Section(header:Text(access.tr("站点"))) {
+                    ParkLink(title:access.tr("全部站点"),symbol:"globe",tone:.blue) { destination = .sites }
+                    ParkLink(title: access.tr("站点管理"), symbol: "slider.horizontal.3", tone: .teal) { destination = .manageSites }
+                }
+                Section(header:Text(access.tr("应用设置"))) {
+                    HStack {
+                        Text(access.tr("首页布局"))
+                        Spacer()
+                        HomeBlocks(order:$blocks,hidden:$hiddenBlocks,session:model.session,access:access,refresh:$homeRefresh,works:model.works ?? [],privateMode:access.privacy?.incognito != false,tr:access.tr)
+                    }
+                    ParkLink(title: access.tr("应用设置"), symbol: "gearshape.fill", tone: .gray) { destination = .settings }
+                }
+                Section(header:Text(access.tr("隐私与安全"))) {
                 Toggle(access.tr("无痕模式"), isOn: Binding(get: { access.privacy?.incognito == true }, set: { enabled in
                     Task { await access.setIncognito(enabled) }
                 })).disabled(access.busy)
                 if access.failed { Text(access.tr("保存失败，请重试")) }
+                }
+                #if os(iOS)
+                Section(header:Text(access.tr("关于"))) {
+                    DisclosureGroup(access.tr("关于")) { SigningStatus(tr:access.tr) }
+                    ParkDiagnostics(tr: access.tr, queue: downloads, order: siteDisplayOrder)
+                }
+                #endif
             }.parkList()
         } else if model.failed {
             Text(access.tr("加载失败"))
@@ -2912,6 +2930,12 @@ private struct AppleSettingsForm<Content: View>: View {
     @AppStorage("park.autoPage") private var autoPage = true
     @State private var showingShield = false
     @State private var settingsQuery = ""
+    @State private var openedGroups = Set<String>()
+    private func expanded(_ key:String) -> Binding<Bool> {
+        Binding(get:{ !settingsQuery.isEmpty || openedGroups.contains(key) },set:{ open in
+            if open { openedGroups.insert(key) } else { openedGroups.remove(key) }
+        })
+    }
     private func matches(_ labels: String...) -> Bool {
         let word = settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return word.isEmpty || labels.contains { access.tr($0).localizedCaseInsensitiveContains(word) }
@@ -3029,8 +3053,9 @@ private struct AppleSettingsForm<Content: View>: View {
                 }
             }
             }
-            if matches("网络", "HTTP 代理", "自动加载下一页") {
-            Section(header: Text(access.tr("网络"))) {
+            if matches("网络", "HTTP 代理", "自动加载下一页","省流量模式") {
+            Section {
+                DisclosureGroup(access.tr("网络"),isExpanded:expanded("网络")) {
                 Toggle(access.tr("自动加载下一页"),isOn:$autoPage)
                 Picker(access.tr("省流量模式"), selection: Binding(
                     get: { access.privacy?.savingMode ?? .off },
@@ -3049,6 +3074,7 @@ private struct AppleSettingsForm<Content: View>: View {
                 let stored = access.privacy?.proxy ?? ""
                 Text(stored.isEmpty ? access.tr("未设置（使用系统网络 / VPN）") :
                     ProgressSession.proxySummary(stored) ?? access.tr("代理地址格式无效，请填写主机:端口")).font(.caption)
+                }
             }
             }
             if matches("存储空间", "媒体缓存", "主页数据缓存", "备份与恢复", "删除已读章节的下载") {
@@ -3092,28 +3118,33 @@ private struct AppleSettingsForm<Content: View>: View {
             }
             if matches("内容翻译", "自动翻译可见内容", "官方标签翻译包", "翻译包管理") {
             if session != nil, InstalledSources.library != nil {
-                Section(header: Text(access.tr("内容翻译"))) {
+                Section {
+                    DisclosureGroup(access.tr("内容翻译"),isExpanded:expanded("内容翻译")) {
                     Button(access.tr("目标语言")){searchTranslationSettings=true}
                     Toggle(access.tr("自动翻译可见内容"), isOn: Binding(get: { access.privacy?.autoTranslateContent == true }, set: { active in
                         Task { await access.updatePreference("autoTranslateContent", json: String(active)) }
                     }))
                     Text(access.tr("翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。")).font(.caption)
+                    }
                 }
                 Section(header: Text(access.tr("官方标签翻译包"))) {
                     Button(access.tr("翻译包管理")) { dictionaries = true }
                 }
+            }
+            }
+            if matches("短视频","短视频设置"), session != nil, InstalledSources.library != nil {
                 Section(header: Text(access.tr("短视频"))) {
                     Button(access.tr("短视频设置")) { shortVideoSettings = true }
                 }
             }
-            if session != nil {
+            if matches("关于","运行日志"), session != nil {
                 Section(header: Text(access.tr("关于"))) {
                     Button(access.tr("运行日志")) { runtimeLog = true }.accessibilityIdentifier("settings-runtime-log")
                 }
             }
-            }
             if matches("首页兴趣") {
-            Section(header: Text(access.tr("首页兴趣"))) {
+            Section {
+                DisclosureGroup(access.tr("首页兴趣"),isExpanded:expanded("首页兴趣")) {
                 ForEach(appleCategoryOptions) { option in
                     Toggle(access.tr(option.label), isOn: Binding(
                         get: { categories.contains(option.id) },
@@ -3126,6 +3157,7 @@ private struct AppleSettingsForm<Content: View>: View {
                             Task { await access.updatePreference("homeCategories", json: String(decoding: data, as: UTF8.self)) }
                         }
                     )).disabled(categories.count == 1 && categories.contains(option.id))
+                }
                 }
             }
             }

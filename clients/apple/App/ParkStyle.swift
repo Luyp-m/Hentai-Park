@@ -68,9 +68,10 @@ struct ParkLink: View {
             HStack(spacing: 12) {
                 Image(systemName: symbol).font(.body.weight(.semibold)).foregroundColor(.white)
                     .frame(width: 32, height: 32).background(tone.gradientFallback, in: RoundedRectangle(cornerRadius: 9))
-                Text(title).foregroundColor(.primary)
-                Spacer()
-                Image(systemName: "chevron.forward").font(.caption.bold()).foregroundColor(.secondary)
+                    .accessibilityHidden(true)
+                Text(title).foregroundColor(.primary).fixedSize(horizontal:false,vertical:true)
+                Spacer(minLength:4)
+                Image(systemName: "chevron.forward").font(.caption.bold()).foregroundColor(.secondary).accessibilityHidden(true)
             }.frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
