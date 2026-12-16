@@ -62,6 +62,8 @@ import SwiftUI
 
   @State private var scope: SearchScope?
   @State private var query = ""
+  @State private var returnKey:[String]?
+  @State private var submitted:QueryPreset?
   @FocusState private var typing: Bool
   @State private var term = ""
   @State private var revision = 0
@@ -299,7 +301,7 @@ import SwiftUI
       entry.item.title.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
         .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
-    let ranked=rankedTitles(Array(byTitle.keys),query:query)
+    let ranked=rankedTitles(Array(byTitle.keys),query:term)
     return ForEach(ranked, id: \.self) { key in
       if let entries = byTitle[key], let first = entries.first {
         DisclosureGroup(first.item.title + " · " + String(entries.count)) {
@@ -321,7 +323,8 @@ import SwiftUI
     // Keep each result attached to the source that actually returned it.
     let visible = candidates.filter { !$0.items.isEmpty } + candidates.filter { $0.items.isEmpty }
     let busy = rows.filter(\.busy).count
-    return List {
+    return ScrollViewReader { proxy in
+    List {
       if group == nil {
         if !incognito && !metadataOnly && !saved.isEmpty && term.isEmpty {
           Section(tr("应用内收藏")) {
@@ -389,10 +392,10 @@ import SwiftUI
         Section {
           ForEach(row.items.prefix(overview ? (combine ? 0 : 3) : row.items.count)) { item in
             if metadataOnly ? row.site.metadataDetail : row.site.detail {
-              Button { typing = false; selected = (row.site, item) } label: {
+              Button { typing = false; returnKey = [row.site.key,item.id]; selected = (row.site, item) } label: {
                 if hidePreviews { Text(item.title) }
                 else { ParkResult(item: item, session: session, source: row.site.key) { Text(item.title) } }
-              }.buttonStyle(.plain)
+              }.buttonStyle(.plain).id([row.site.key,item.id])
             } else { Text(item.title) }
           }
           if row.busy && group != nil { ProgressView().frame(maxWidth: .infinity) }
@@ -421,6 +424,10 @@ import SwiftUI
           .frame(maxWidth: .infinity, minHeight: 90).listRowBackground(Color.clear)
       }
     }.parkList().parkDismissKeyboard().id(group ?? "")
+    .onChange(of:selected == nil) { back in
+      if back, let key = returnKey { proxy.scrollTo(key); returnKey=nil }
+    }
+    }
   }
 
   var body: some View {
@@ -540,6 +547,7 @@ import SwiftUI
         if Task.isCancelled || key != suggestionKey{return}
       }
     }.onChange(of:incognito){_ in
+      returnKey=nil;submitted=nil
       memory.removeAll();cached=false;scope=nil;historyEpoch=UUID();history=[];historyError=false;initialConsumed=true
       typing=false;suggestions=[:];suggestedRoute=nil;selected=nil
       choices=[];choicesFor=[];direct=nil
@@ -695,12 +703,17 @@ import SwiftUI
   private func submit(translations:[String]=[]) {
     guard scope != nil else { return }
     typing = false
+    let input = query.trimmingCharacters(in:.whitespacesAndNewlines)
+    if input == term, submitted == cacheKey, translatedWords == translations,
+       pendingSearch || rows.contains(where:{ $0.busy }) { return }
+    returnKey=nil
     statusReset();active=nil
     translatedWords=translations
     typing=false;suggestions=[:]
     group = nil
     cached=false
-    term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    term = input
+    submitted=cacheKey
     pendingSearch = !term.isEmpty
     if !metadataOnly && !incognito && !term.isEmpty { editHistory(.remember(term: term)) }
     rows = []

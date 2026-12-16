@@ -97,6 +97,11 @@ enum InstalledSources {
   let close: () -> Void
   @State private var sites: [InstalledSite]?
   @State private var chosen: InstalledSite?
+  @State private var returnKey:String?
+  private func favoriteIDs(_ host:String) -> Set<String> {
+    let key = host.lowercased()
+    return ["custom:" + key, "web:" + key]
+  }
   @State private var customSites = false
   @AppStorage("park.custom.web.origins") private var savedOrigins = ""
   private var browserHosts: [String] {
@@ -107,7 +112,7 @@ enum InstalledSources {
       siteQuery.isEmpty || $0.localizedCaseInsensitiveContains(siteQuery)
     }
     return hosts.sorted { lhs,rhs in
-      let l = keys.contains(browserID(lhs)), r = keys.contains(browserID(rhs))
+      let l = !keys.isDisjoint(with:favoriteIDs(lhs)), r = !keys.isDisjoint(with:favoriteIDs(rhs))
       return l == r ? lhs < rhs : l
     }
     #else
@@ -125,12 +130,12 @@ enum InstalledSources {
           let key = browserID(host)
           HStack {
             ParkWebLink(title:host,url:url,site:incognito ? nil : key,tr:tr)
-            if pinned.contains(key) && !incognito { Image(systemName:"star.fill").foregroundColor(.orange) }
+            if !pinned.isDisjoint(with:favoriteIDs(host)) && !incognito { Image(systemName:"star.fill").foregroundColor(.orange) }
           }.contextMenu {
             if !incognito {
-              Button(tr(pinned.contains(key) ? "取消收藏":"加入收藏")) {
+              Button(tr(!pinned.isDisjoint(with:favoriteIDs(host)) ? "取消收藏":"加入收藏")) {
                 var changed = pinned
-                if changed.contains(key) { changed.remove(key) } else { changed.insert(key) }
+                if changed.isDisjoint(with:favoriteIDs(host)) { changed.insert(key) } else { changed.subtract(favoriteIDs(host)) }
                 if let value = try? JSONEncoder().encode(changed) { pinnedData=value }
               }
             }
@@ -172,17 +177,19 @@ enum InstalledSources {
           ParkSearchField(text: $siteQuery, focus: $siteFocus, tr: tr, identifier: "sites-filter",
                           submit: { siteFocus = false }, clear: {}, prompt: tr("搜索站点"))
             .padding(.horizontal)
-          let favorites = pinned
+          let favorites = incognito ? Set<String>() : pinned
           let available = displayOrder.ordered(sites).filter {
             siteQuery.isEmpty || ($0.name ?? $0.key).localizedCaseInsensitiveContains(siteQuery)
               || $0.key.localizedCaseInsensitiveContains(siteQuery)
+              || $0.homepage?.host?.localizedCaseInsensitiveContains(siteQuery) == true
           }
           let matches = available.filter { favorites.contains($0.key) } + available.filter { !favorites.contains($0.key) }
           if matches.isEmpty && browserHosts.isEmpty { ParkEmpty(title:tr(siteQuery.isEmpty ? "暂无内容" : "没有结果")) }
+          ScrollViewReader { proxy in
           List {
             ForEach(matches) { site in
             Button {
-              siteFocus = false; searchOnly = false; chosen = site
+              siteFocus = false; returnKey = site.key; searchOnly = false; chosen = site
             } label: {
               HStack(spacing: 12) {
                 Text(String((site.name ?? site.key).prefix(1))).font(.headline).foregroundColor(.accentColor)
@@ -213,11 +220,12 @@ enum InstalledSources {
                 Spacer()
                 Image(systemName: "chevron.forward").font(.caption).foregroundColor(.secondary)
               }.frame(minHeight: 50).contentShape(Rectangle())
-            }.buttonStyle(.plain).contextMenu {
-              Button(tr(favorites.contains(site.key) ? "取消收藏" : "加入收藏")) {
+            }.buttonStyle(.plain).id(site.key).contextMenu {
+              if !incognito { Button(tr(favorites.contains(site.key) ? "取消收藏" : "加入收藏")) {
                 var updated = pinned
                 if !updated.insert(site.key).inserted { updated.remove(site.key) }
                 if let saved = try? JSONEncoder().encode(updated) { pinnedData = saved }
+              }
               }
               Button(tr("站点能力")) { inspecting = site }
               Button(tr("站点设置")) { options = site }
@@ -234,6 +242,13 @@ enum InstalledSources {
             if !browserHosts.isEmpty { browserRows }
             #endif
           }.parkList().parkDismissKeyboard().refreshable { retry += 1 }
+          .onChange(of:chosen?.key) { key in
+            if key == nil, let anchor = returnKey, matches.contains(where:{ $0.key == anchor }) {
+              proxy.scrollTo(anchor)
+              returnKey=nil
+            }
+          }.onChange(of:incognito) { _ in returnKey=nil; siteQuery=""; chosen=nil }
+          }
         } else {
           ParkPlaceholder()
         }
@@ -246,9 +261,11 @@ enum InstalledSources {
         failed = false
         do {
           guard let library = InstalledSources.library else { throw CocoaError(.fileNoSuchFile) }
-          sites = try await session.sites(library)
-          hidden = Set(try await session.privacySettings().homeHiddenSources ?? [])
+          let snapshot = try await session.sites(library)
+          let excluded = Set(try await session.privacySettings().homeHiddenSources ?? [])
           try Task.checkCancellation()
+          sites = snapshot
+          hidden = excluded
           loadedRevision = retry
         } catch { if !Task.isCancelled { failed = true } }
       }

@@ -1102,7 +1102,7 @@ struct VisitMeter: ViewModifier {
     @State private var sites = [String:InstalledSite]()
     @State private var selected: InstalledSite?
     private let metrics = ["综合排行","访问次数","浏览时长","收藏","下载","近期热门"]
-    private var query: String { "\(mode)-\(days)-\(kind)-\(category)-\(available)-\(revision)-\(hidden)-\(allowed)" }
+    private var query: String { "\(mode)-\(days)-\(kind)-\(category)-\(available)-\(revision)-\(hidden)-\(allowed)-\(disabled)-\(custom)" }
 
     var body: some View {
         VStack {
@@ -1132,11 +1132,10 @@ struct VisitMeter: ViewModifier {
                     if failed { Button(tr("重试")) { revision += 1 } }
                     else if let items {
                         if items.isEmpty { Button(tr("全部站点")) { browse() } }
-                        if let first = items.first(where:{ $0.id == pinned }) {
-                            Label(tr("置顶"), systemImage:"pin.fill").font(.caption)
-                            row(first)
+                        ForEach(SiteMetric.display(items,pin:pinned)) { item in
+                            if item.id == pinned { Label(tr("置顶"), systemImage:"pin.fill").font(.caption) }
+                            row(item)
                         }
-                        ForEach(items.filter { $0.id != pinned }) { item in row(item) }
                     } else { ProgressView() }
                 }
                 Section(header:Text(tr("数据管理"))) {
@@ -1189,7 +1188,7 @@ struct VisitMeter: ViewModifier {
                 Image(systemName:stars.contains(item.id) ? "star.fill" : (site == nil ? "globe":"square.stack")).foregroundColor(.secondary)
                 Text("#\(item.rank)").monospacedDigit()
                 if let site {
-                    Button(site.name ?? site.key) { open(site) }.disabled(!site.enabled || site.unavailable == true)
+                    Button(site.name ?? site.key) { open(site) }.fixedSize(horizontal:false,vertical:true).layoutPriority(1).disabled(!site.enabled || site.unavailable == true)
                 } else if let url = ParkWebAddress.origin("https://" + host) {
                     ParkWebLink(title:host,url:url,site:item.id,tr:tr)
                 }

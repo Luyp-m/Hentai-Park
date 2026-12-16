@@ -398,6 +398,7 @@ enum HistoryVisible {
     @Environment(\.dismiss) private var dismiss
     @State private var works = [LibraryWork]()
     @State private var positions = [LibraryWorkID: HistoryPosition]()
+    @State private var returnID:LibraryWorkID?
     @State private var scope: Scope
     @State private var source: String?
     @State private var sourceDomains = [String: String]()
@@ -567,13 +568,21 @@ enum HistoryVisible {
         let days = Dictionary(grouping: records) { work in
             calendar.startOfDay(for: Date(timeIntervalSince1970: Double(work.historyMs ?? 0) / 1000))
         }
-        return List {
+        return ScrollViewReader { proxy in
+        List {
             ForEach(days.keys.sorted(by: >), id: \.self) { day in
                 Section(header: Text(day, style: .date)) {
                     ForEach(days[day] ?? [], id: \.libraryID) { work in row(work) }
                 }
             }
         }.parkList().parkDismissKeyboard().refreshable { revision += 1 }
+        .onChange(of:target?.libraryID) { id in
+            if id == nil, let key=returnID, visible.contains(where:{ $0.libraryID == key }) {
+                proxy.scrollTo(key)
+                returnID=nil
+            }
+        }.onChange(of:incognito) { _ in returnID=nil; query=""; clearSelection() }
+        }
     }
 
     private func row(_ work: LibraryWork) -> some View {
@@ -582,7 +591,7 @@ enum HistoryVisible {
             Button {
                 if selecting { mark(work) }
                 else if (grid || work.source == "tavern-session"), let chapter { resume(work, chapter) }
-                else { target = work }
+                else { returnID = work.libraryID; target = work }
             } label: {
               HStack {
                 if !selecting {
