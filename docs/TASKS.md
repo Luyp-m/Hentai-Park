@@ -37,3 +37,7 @@
 
 - [上游审计](upstream-integration-audit.md)及[覆盖审计](website-coverage-audit.md)
 - [排行口径](website-ranking-plan.md)、[首页改造](home-redesign-plan.md)及[交互规范](ios-interaction-guidelines.md)
+
+## 第二轮更新 · 0.17.2 (94)
+
+第二轮以[验收矩阵](ios-round2-acceptance.md)为准。R01 PASS，R02–R13 PARTIAL。核心测试 58 Rust、15 JS、19 XCTest 通过。独立包 0.17.2 (94) 已覆盖安装。保留 dev、main 和 U04 BLOCKED。
