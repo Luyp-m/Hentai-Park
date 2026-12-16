@@ -1,4 +1,5 @@
 import AVKit
+import Combine
 import ParkCore
 import SwiftUI
 import MediaPlayer
@@ -992,6 +993,7 @@ struct MovieReader: View {
   }
 
   @State private var sleepDeadline: Date?
+  @State private var playingID:ObjectIdentifier?
   private var timerMenu: some View {
     Menu {
       if let sleepDeadline {
@@ -1254,7 +1256,15 @@ struct MovieReader: View {
     .onChange(of: playback.player) { player in
       if (immersive || !tracks.isEmpty || playlistPermission != nil) && playOnOpen && !obscured && phase == .active { player?.play() }
     }
-    .modifier(VisitMeter(id: incognito || playback.player == nil || obscured ? "" : key.source))
+    .background {
+      if let player = playback.player {
+        Color.clear.onReceive(player.publisher(for:\.timeControlStatus).removeDuplicates().receive(on:DispatchQueue.main)) { status in
+          guard playback.player === player else { return }
+          playingID = status == .playing ? ObjectIdentifier(player) : nil
+        }
+      }
+    }
+    .modifier(VisitMeter(id: incognito || playingID == nil || playingID != playback.player.map(ObjectIdentifier.init) || obscured ? "" : key.source))
     .onChange(of: phase) { if $0 != .active { leavingForeground() } else {syncVoiceControls()} }
     .onReceive(NotificationCenter.default.publisher(for:.parkPlaybackFocusClaimed)) { event in
       if let owner=event.object as? MoviePlayback, owner === playback { syncVoiceControls() }

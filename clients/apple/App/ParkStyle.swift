@@ -540,6 +540,10 @@ struct ParkDiagnostics: View {
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
+            if queue.systemExpirations > 0 {
+                Text(tr("后台下载已被系统停止，请返回应用后重试") + " × " + String(queue.systemExpirations))
+                    .font(.footnote).fixedSize(horizontal:false,vertical:true)
+            }
             Text("iOS " + UIDevice.current.systemVersion + " · " +
                  (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–"))
             HStack {

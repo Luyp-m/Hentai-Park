@@ -116,6 +116,8 @@ import UniformTypeIdentifiers
   private var session: ProgressSession?
   private var gameGrants: [[String]: GameLinks] = [:]
   #if os(iOS)
+    @Published private(set) var systemExpirations = 0
+    private var allowanceEpoch = UUID()
     private var allowance = UIBackgroundTaskIdentifier.invalid
   #endif
 
@@ -278,7 +280,11 @@ import UniformTypeIdentifiers
     requested = false
     failed = false
     #if os(iOS)
+      let epoch = UUID()
+      allowanceEpoch = epoch
       allowance = UIApplication.shared.beginBackgroundTask(withName: "Download") { [weak self] in
+        guard self?.allowanceEpoch == epoch else { return }
+        self?.systemExpirations += 1
         self?.worker?.cancel()
         self?.endAllowance()
       }
@@ -359,6 +365,7 @@ import UniformTypeIdentifiers
 
   #if os(iOS)
     private func endAllowance() {
+      allowanceEpoch = UUID()
       if allowance != .invalid { UIApplication.shared.endBackgroundTask(allowance) }
       allowance = .invalid
     }

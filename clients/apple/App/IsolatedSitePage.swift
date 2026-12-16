@@ -489,8 +489,13 @@ private struct SiteSurface: UIViewRepresentable {
   @Environment(\.privacyObscured) private var hidden
   // Never duplicate a signed URL or replay a query. New pages use the original public origin.
   private var origin:URL? { ParkWebAddress.origin(url.absoluteString) }
+  private func discardClosed() {
+    if let id=closed { targets.removeValue(forKey:id) }
+    closed=nil
+  }
   private func add(_ url:URL) {
     guard tabs.count<4,ParkWebAddress.valid(url) else { return }
+    if tabs.count == 3 { discardClosed() }
     counter += 1; targets[counter]=url; tabs.append(counter); selected=counter
   }
   var body:some View {
@@ -503,9 +508,9 @@ private struct SiteSurface: UIViewRepresentable {
                           site:site==nil ? nil : key,tr:tr,tabs:tabs,active:$selected,create:{
           if let home=ParkWebAddress.origin(destination.absoluteString) { add(home) }
         },openSite:add,names:tabs.map { (targets[$0] ?? url).host ?? "" },remove:{
-          guard tabs.count > 1 else { return }
-          tabs.removeAll { $0 == id }
-          selected = tabs.last ?? 0
+          guard tabs.count > 1, let index=tabs.firstIndex(of:id) else { return }
+          tabs.remove(at:index)
+          if selected == id { selected = tabs[min(index,tabs.count-1)] }
           if let old=closed { targets.removeValue(forKey:old) }
           closed = site == nil ? nil : id
           if closed==nil { targets.removeValue(forKey:id) }
@@ -514,8 +519,9 @@ private struct SiteSurface: UIViewRepresentable {
             .allowsHitTesting(id == selected && !hidden && !covered)
             .accessibilityHidden(id != selected)
       }
-    }.onChange(of:covered) { if $0 { closed = nil } }
-    .onChange(of:hidden) { if $0 { closed = nil } }
+    }.onChange(of:covered) { if $0 { discardClosed() } }
+    .onChange(of:hidden) { if $0 { discardClosed() } }
+    .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in discardClosed() }
   }
 }
 
