@@ -430,7 +430,8 @@ mod download_export_tests {
             let dir=queue::plan(&db,"demo","work").unwrap().directory;
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("demo.mp4"),bytes).unwrap();
-            queue::finish_chapter(&mut db,"demo","work","episode",bytes.len() as u64,Some("demo.mp4"),None).unwrap();
+            let generation = queue::plan(&db, "demo", "work").unwrap().generation;
+            queue::finish_chapter(&mut db,"demo","work","episode",bytes.len() as u64,Some("demo.mp4"),None,&generation).unwrap();
         }
         let export=|request| store.export_video_episode(key(),root.to_str().unwrap().into(),request);
         let cancelled=Request::new();

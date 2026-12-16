@@ -283,6 +283,7 @@ struct ChapterJob<'a> {
     work: &'a str,
     chapter: &'a str,
     root: &'a Path,
+    generation: &'a Value,
     selection: Option<&'a Value>,
     request: &'a Request,
 }
@@ -300,6 +301,7 @@ impl ChapterJob<'_> {
             self.chapter,
             self.root,
             self.selection,
+            self.generation,
             op,
         )
         .map_err(|_| SourceFailure::Storage)
@@ -394,7 +396,7 @@ impl ChapterJob<'_> {
                     }
                     let current = {
                         let db = self.store.lock().map_err(storage)?;
-                        queue::video_pending(&db, self.source, self.work, selection)
+                        queue::video_pending(&db, self.source, self.work, selection, self.generation)
                     };
                     if !matches!(current, Ok(true)) {
                         token.cancel();
@@ -632,7 +634,7 @@ impl SourceService {
             match queue::plan(&db, &source, &work) {
                 Ok(plan) => plan,
                 Err(_) => {
-                    let _ = queue::record_failure(&mut db, &source, &work, None);
+                    let _ = queue::fail_invalid_plan(&mut db, &source, &work);
                     return Err(SourceFailure::Storage);
                 }
             }
@@ -657,6 +659,7 @@ impl SourceService {
                     work: &work,
                     chapter,
                     root: &plan.directory,
+                    generation: &plan.generation,
                     selection,
                     request: &request,
                 };
@@ -690,6 +693,7 @@ impl SourceService {
                     bytes,
                     video.as_deref(),
                     selection,
+                    &plan.generation,
                 )
                 .map_err(|_| SourceFailure::Storage)?;
             }
@@ -697,7 +701,7 @@ impl SourceService {
         })();
         if result.is_err() && !matches!(&result, Err(SourceFailure::Cancelled)) && !request.cancelled.is_cancelled() {
             let mut db = store.lock().map_err(storage)?;
-            if !queue::record_failure(&mut db, &source, &work, selection)
+            if !queue::record_failure(&mut db, &source, &work, selection, &plan.generation)
                 .map_err(|_| SourceFailure::Storage)?
             {
                 // 书库已接受其他窗口的选择，由调度器领取最新任务。

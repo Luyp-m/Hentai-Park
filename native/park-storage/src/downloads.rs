@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 mod queue;
 pub use queue::{
-    queue_repairs, retry_failed, change_queue_batch, change_status, finish_chapter, plan, record_failure, video_pending, with_chapter, ActiveDownloads, DownloadPlan, DownloadSlot,
+    queue_repairs, retry_failed, change_queue_batch, change_status, finish_chapter, plan, fail_invalid_plan, record_failure, video_pending, with_chapter, ActiveDownloads, DownloadPlan, DownloadSlot,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -69,12 +69,13 @@ pub fn enqueue_chapters(
                 return Err(Error::Invalid);
             }
             fs::create_dir_all(default_root).map_err(|_| Error::Unavailable)?;
+            let generation: String = db.query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
             let mut record = item.clone();
             record["source"] = source.into();
             (
                 default_root.join(hash(source)).join(hash(work)),
                 serde_json::json!({
-                    "item": record, "media": media, "chapters": [], "completed": [], "status": 0,
+                    "generation": generation, "item": record, "media": media, "chapters": [], "completed": [], "status": 0,
                     "done": 0, "total": 0, "bytes": 0
                 }),
             )

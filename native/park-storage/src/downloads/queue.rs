@@ -128,6 +128,7 @@ impl DownloadSlot {
 }
 
 pub struct DownloadPlan {
+    pub generation: Value,
     pub directory: PathBuf,
     pub media: String,
     pub chapters: Vec<(String, String)>,
@@ -141,9 +142,9 @@ fn queued(data: &Value) -> bool {
         && data.get("deletingChapters").is_none_or(Value::is_null)
 }
 /// 只监视正在传输的视频。暂停、移除或更换逻辑线路时放弃旧请求。
-pub fn video_pending(db: &Connection, source: &str, work: &str, selection: &Value) -> Result<bool> {
+pub fn video_pending(db: &Connection, source: &str, work: &str, selection: &Value, generation: &Value) -> Result<bool> {
     let (_, row) = task(db, &format!("{source}:{work}"), source, work)?;
-    Ok(queued(&row) && row["media"] == "video" && row["videoSelection"] == *selection)
+    Ok(row["generation"] == *generation && queued(&row) && row["media"] == "video" && row["videoSelection"] == *selection)
 }
 
 /// Keep offline access until replacement succeeds. Never infer corruption from network errors.
@@ -197,6 +198,7 @@ pub fn plan(db: &Connection, source: &str, work: &str) -> Result<DownloadPlan> {
         media: task["media"].as_str().ok_or(Error::Invalid)?.into(),
         chapters,
         item: task["item"].clone(),
+        generation: task["generation"].clone(),
         selection: task["videoSelection"].clone(),
         quality: task["videoQuality"]
             .as_u64()
@@ -213,11 +215,12 @@ pub fn with_chapter<T>(
     chapter: &str,
     expected: &Path,
     selection: Option<&Value>,
+    generation: &Value,
     operation: impl FnOnce(&Path) -> Result<T>,
 ) -> Result<T> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let plan = plan(&tx, source, work)?;
-    if plan.directory != expected
+    if plan.generation != *generation || plan.directory != expected
         || selection.is_some_and(|s| *s != plan.selection)
         || !plan.chapters.iter().any(|(id, _)| id == chapter)
     {
@@ -313,16 +316,31 @@ fn transition_batch(db: &mut Connection, targets: &[(String, String)], resume: b
     tx.commit()?;
     Ok(changed)
 }
+/// Re-check the broken plan while holding the write transaction. A valid replacement is untouched.
+pub fn fail_invalid_plan(db: &mut Connection, source: &str, work: &str) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let uid = format!("{source}:{work}");
+    let (_, mut t) = task(&tx, &uid, source, work)?;
+    if queued(&t) && plan(&tx, source, work).is_err() {
+        t["status"] = Value::from(4);
+        t["error"] = Value::Null;
+        tx.execute("UPDATE download_tasks SET json=? WHERE uid=?", params![t.to_string(), uid])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn record_failure(
     db: &mut Connection,
     source: &str,
     work: &str,
     selection: Option<&Value>,
+    generation: &Value,
 ) -> Result<bool> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let uid = format!("{source}:{work}");
     let (_, mut t) = task(&tx, &uid, source, work)?;
-    let current = queued(&t) && selection.is_none_or(|choice| t["videoSelection"] == *choice);
+    let current = t["generation"] == *generation && queued(&t) && selection.is_none_or(|choice| t["videoSelection"] == *choice);
     if current {
         t["status"] = Value::from(4);
         t["error"] = Value::Null;
@@ -343,11 +361,12 @@ pub fn finish_chapter(
     bytes: u64,
     video_file: Option<&str>,
     selection: Option<&Value>,
+    generation: &Value,
 ) -> Result<bool> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let uid = format!("{source}:{work}");
     let (_, mut t) = task(&tx, &uid, source, work)?;
-    if !queued(&t)
+    if t["generation"] != *generation || !queued(&t)
         || selection.is_some_and(|choice| t["videoSelection"] != *choice)
         || !t["chapters"]
             .as_array()
@@ -441,7 +460,10 @@ mod lifecycle_tests {
             enqueue_chapters(&tx,source,&json!({"id":work,"title":"Demo"}),
                 &[json!({"id":"one","title":"One"})], &root,"novel",None,1).unwrap();
             tx.commit().unwrap();
-            if work != "waiting" { assert!(record_failure(&mut db,source,work,None).unwrap()); }
+            if work != "waiting" {
+                let token = plan(&db,source,work).unwrap().generation;
+                assert!(record_failure(&mut db,source,work,None,&token).unwrap());
+            }
         }
         let mut other = Connection::open(&path).unwrap();
         change_status(&mut other,"demo","paused",false).unwrap();
@@ -455,15 +477,28 @@ mod lifecycle_tests {
         assert!(plan(&db,"demo","eligible").is_ok());
         let pending = plan(&db,"demo","waiting").unwrap();
         change_status(&mut db,"demo","waiting",false).unwrap();
-        assert!(with_chapter(&mut db,"demo","waiting","one",&pending.directory,None,
+        assert!(with_chapter(&mut db,"demo","waiting","one",&pending.directory,None,&pending.generation,
             |_| -> Result<()> { panic!("stale dispatch") }).is_err());
-        assert!(!record_failure(&mut db,"demo","waiting",None).unwrap());
-        assert!(finish_chapter(&mut db,"demo","waiting","one",4,None,None).is_err());
+        assert!(!record_failure(&mut db,"demo","waiting",None,&pending.generation).unwrap());
+        assert!(finish_chapter(&mut db,"demo","waiting","one",4,None,None,&pending.generation).is_err());
         change_status(&mut db,"demo","waiting",true).unwrap();
         assert!(plan(&db,"demo","waiting").is_ok());
         delete(&mut db,"demo","waiting",&[]).unwrap();
-        assert!(finish_chapter(&mut db,"demo","waiting","one",4,None,None).is_err());
+        assert!(finish_chapter(&mut db,"demo","waiting","one",4,None,None,&pending.generation).is_err());
         assert!(plan(&db,"demo","waiting").is_err());
+        let tx = db.transaction().unwrap();
+        enqueue_chapters(&tx,"demo",&json!({"id":"waiting","title":"Demo"}),
+            &[json!({"id":"one","title":"One"})],&root,"novel",None,1).unwrap();
+        tx.commit().unwrap();
+        let next = plan(&db,"demo","waiting").unwrap();
+        assert_eq!(next.directory,pending.directory);
+        assert_ne!(next.generation,pending.generation);
+        assert!(!record_failure(&mut db,"demo","waiting",None,&pending.generation).unwrap());
+        assert!(finish_chapter(&mut db,"demo","waiting","one",4,None,None,&pending.generation).is_err());
+        assert!(with_chapter(&mut db,"demo","waiting","one",&pending.directory,None,&pending.generation,
+            |_| -> Result<()> { panic!("stale write") }).is_err());
+        assert_eq!(plan(&db,"demo","waiting").unwrap().chapters.len(),1);
+        assert!(record_failure(&mut db,"demo","waiting",None,&next.generation).unwrap());
     }
 
     #[test]
