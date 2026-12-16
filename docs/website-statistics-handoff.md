@@ -57,3 +57,7 @@
 | H | `docs/website-statistics-handoff.md`、`docs/TASKS.md` |
 
 代码与测试合为一次提交，随后单独提交本页及配套文档。复核时可运行 `git log --oneline d1d5a48..HEAD -- docs/website-statistics-handoff.md native/park-ffi/src/source_service/website_statistics.rs`。
+
+## 2026-12-16 产品调整
+
+SW02 在线获取方向 ARCHIVED。保留 SW01–16 的旧数据、解析、事务、筛选及测试，旧入口移至网站排行的数据管理。外部快照不参与[个人排行](website-ranking-plan.md)，不自动导入或删除既有记录。个人统计独立关闭与清空。

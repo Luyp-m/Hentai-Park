@@ -30,3 +30,10 @@
 ## iOS 个人定制增量计划
 
 基线 ae82f76，检查点 checkpoint/ios-before-home-ae82f76。US01–08 P0 IN_PROGRESS → IR01–10 P0 PENDING → WR01–12 P1 PENDING → HR01–12 P1 PENDING。IR06 / U04 BLOCKED。禁止自动合入 dev。
+
+## 2026-12-16 · 个人排行与首页
+
+以[逐项验收矩阵](ios-regression-matrix.md)取代本轮起始计划状态。42 项中 PASS 9、PARTIAL 30、BLOCKED 3。集成分支 fbd7cff，功能分支实现 9d55945，未合入 dev。IR06 / U04 保持 BLOCKED。
+
+- [上游审计](upstream-integration-audit.md)及[覆盖审计](website-coverage-audit.md)
+- [排行口径](website-ranking-plan.md)、[首页改造](home-redesign-plan.md)及[交互规范](ios-interaction-guidelines.md)
