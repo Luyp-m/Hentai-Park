@@ -33,9 +33,9 @@ import UniformTypeIdentifiers
   }
   private var rememberFailures = false
   private var privateMode = true
-  private var attempts = [LibraryWorkID: UUID]()
-  private func beginAttempt(_ id: LibraryWorkID) {
-    attempts[id] = UUID()
+  private var attempts = TransferAttempts()
+  private func beginAttempt(_ id: LibraryWorkID, _ token:UUID) {
+    attempts[id] = token
   }
   func updatePrivacy(_ incognito: Bool) {
     guard privateMode != incognito else { return }
@@ -75,8 +75,8 @@ import UniformTypeIdentifiers
     await session?.currentTransfer(id)
   }
 
-  private func recordFailure(_ id: LibraryWorkID, _ reason: SourceFailure?, retry: Bool = false) async {
-    guard let token = attempts[id] else { return }
+  private func recordFailure(_ id: LibraryWorkID, _ token:UUID, _ reason: SourceFailure?, retry: Bool = false) async {
+    guard attempts.accepts(id,token) else { return }
     if case .Cancelled? = reason { return }
     guard !Task.isCancelled else { return }
     // Re-read privacy settings: a transfer can outlive a settings change.
@@ -307,8 +307,8 @@ import UniformTypeIdentifiers
         if !UserDefaults.standard.bool(forKey:"park.retryOnce") { retryOnce.removeAll() }
         try await opened.processDownloads(library, wifi: wifi, gameGrant: { key in
           await self.takeGameGrant(key)
-        }, scheduling:{ await self.scheduling() }, observeQueue: { await self.changesWhileDownloading() }, beginAttempt: { await self.beginAttempt($0) }, reportFailure: { id, error in
-          await self.recordFailure(id, error, retry: true)
+        }, scheduling:{ await self.scheduling() }, observeQueue: { await self.changesWhileDownloading() }, beginAttempt: { await self.beginAttempt($0,$1) }, currentAttempt: { await self.attempts.accepts($0,$1) }, reportFailure: { id, token, error in
+          await self.recordFailure(id, token, error, retry: true)
         }) {
           await self.downloadChanged()
         }
@@ -330,7 +330,7 @@ import UniformTypeIdentifiers
             revision += 1
             try await opened.processDownloads(library,wifi:wifi,gameGrant:{ key in await self.takeGameGrant(key) },
               scheduling:{ await self.scheduling() }, observeQueue:{ await self.changesWhileDownloading() },
-              beginAttempt: { await self.beginAttempt($0) }, reportFailure:{ id,error in await self.recordFailure(id,error) }) { await self.downloadChanged() }
+              beginAttempt: { await self.beginAttempt($0,$1) }, currentAttempt: { await self.attempts.accepts($0,$1) }, reportFailure:{ id,token,error in await self.recordFailure(id,token,error) }) { await self.downloadChanged() }
           }
         }
       } catch { if !Task.isCancelled { failed = true } }
@@ -340,6 +340,7 @@ import UniformTypeIdentifiers
       session = nil
       worker = nil
       attempts.removeAll()
+      retryOnce.removeAll()
       #if os(iOS)
         endAllowance()
       #endif

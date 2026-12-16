@@ -41,7 +41,13 @@ public actor PersonalSites {
     private let root: URL?
     init(root: URL? = nil) { self.root = root }
     deinit { sqlite3_close(db) }
-    public func configure(_ active: Bool) {
+    private var windows = [UUID:(UInt64,Bool,Bool)]()
+    public func window(_ id:UUID, revision:UInt64, active:Bool, restricted:Bool) {
+        guard revision > (windows[id]?.0 ?? 0) else { return }
+        windows[id] = (revision,active,restricted)
+        configure(windows.values.contains { $0.1 } && !windows.values.contains { $0.2 })
+    }
+    func configure(_ active: Bool) {
         guard allowed != active else { return }
         if !active { lease = nil }
         allowed = active

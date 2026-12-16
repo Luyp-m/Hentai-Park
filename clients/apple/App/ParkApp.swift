@@ -284,6 +284,12 @@ struct ParkApp: App {
     @EnvironmentObject private var downloads: DownloadQueue
     @AppStorage("park.usage.disabled") private var usageDisabled = false
     @State private var windowID = UUID()
+    @State private var usageSequence: UInt64 = 0
+    private func publishUsage(_ active: Bool, restricted: Bool) {
+        usageSequence += 1
+        let revision = usageSequence, id = windowID
+        Task { await PersonalSites.shared.window(id,revision:revision,active:active,restricted:restricted) }
+    }
     @SceneStorage("park.section") private var group = 0
     @State private var destination: LibraryDestination?
     @Environment(\.scenePhase) private var phase
@@ -325,8 +331,11 @@ struct ParkApp: App {
                     let collect = !hide && !inactive && !usageDisabled && settings.incognito == false
                     LibraryWindow(access: access, group: $group, destination: $destination)
                         .environment(\.usageAllowed,collect)
-                        .task(id:collect) { await PersonalSites.shared.configure(collect) }
-                        .onDisappear { Task { await PersonalSites.shared.configure(false) } }
+                        .onAppear { publishUsage(collect, restricted:usageDisabled || settings.incognito != false) }
+                        .onChange(of:[collect,usageDisabled,settings.incognito != false]) { flags in
+                            publishUsage(flags[0],restricted:flags[1] || flags[2])
+                        }
+                        .onDisappear { publishUsage(false,restricted:false) }
                         .environment(\.blurCovers, settings.blurCovers == true)
                         #if os(iOS)
                         .environment(\.parkAllowsPicture, settings.secureScreen != true && settings.appLock != true)

@@ -403,8 +403,9 @@ extension ProgressSession {
     _ library: SourceLibrary, wifi: Bool, gameGrant: @escaping @Sendable ([String]) async -> GameLinks? = { _ in nil },
     scheduling: @escaping @Sendable () async -> (LibraryWorkID?,Bool) = { (nil,false) },
     observeQueue: (@Sendable () async -> AsyncStream<Void>)? = nil,
-    beginAttempt: @escaping @Sendable (LibraryWorkID) async -> Void = { _ in },
-    reportFailure: @escaping @Sendable (LibraryWorkID, SourceFailure?) async -> Void = { _, _ in },
+    beginAttempt: @escaping @Sendable (LibraryWorkID, UUID) async -> Void = { _,_ in },
+    currentAttempt: @escaping @Sendable (LibraryWorkID, UUID) async -> Bool = { _,_ in true },
+    reportFailure: @escaping @Sendable (LibraryWorkID, UUID, SourceFailure?) async -> Void = { _,_,_ in },
     changed: @escaping @Sendable () async -> Void
   ) async throws {
     typealias Limits = (sites: UInt32, works: UInt32, pages: UInt32)
@@ -464,13 +465,14 @@ extension ProgressSession {
         func submit(_ id: LibraryWorkID, limits: Limits) {
           running += 1
           group.addTask {
+            let attempt = UUID()
             do {
-              await beginAttempt(id)
+              await beginAttempt(id,attempt)
               try Task.checkCancellation()
               let ticket = await PersonalSites.shared.ticket()
               let done = try await self.download(library, id: id, sites: limits.sites, works: limits.works, pages: limits.pages)
               // runDownload returns true only after finish_chapter completes the selection.
-              if done, let ticket {
+              if done, let ticket, await currentAttempt(id,attempt) {
                 try? await PersonalSites.shared.record(id.source,work:id.work,download:true,ticket:ticket)
               }
               return .finished(id, done)
@@ -480,7 +482,7 @@ extension ProgressSession {
               // A subsequent queue refresh may admit it again if still queued.
               if error is CancellationError { return .finished(id, nil) }
               if case .Cancelled? = error as? SourceFailure { return .finished(id, nil) }
-              await reportFailure(id, error as? SourceFailure)
+              await reportFailure(id, attempt, error as? SourceFailure)
               return .finished(id, nil)
             }
           }
@@ -535,4 +537,15 @@ extension ProgressSession {
 private enum DownloadEvent: Sendable {
   case queueChanged, closed
   case finished(LibraryWorkID, Bool?)
+}
+
+public struct TransferAttempts {
+  private var tokens: [LibraryWorkID:UUID] = [:]
+  public init() {}
+  public subscript(_ id:LibraryWorkID) -> UUID? {
+    get { tokens[id] }
+    set { tokens[id] = newValue }
+  }
+  public func accepts(_ id:LibraryWorkID,_ token:UUID) -> Bool { tokens[id] == token }
+  public mutating func removeAll() { tokens.removeAll() }
 }
