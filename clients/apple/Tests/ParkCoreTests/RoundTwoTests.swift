@@ -105,3 +105,23 @@ extension RoundTwoTests {
         }
     }
 }
+
+extension RoundTwoTests {
+    func testHomeRecovery() {
+        XCTAssertEqual(HomePolicy.order("ldrhf").joined(),"ldrhfu")
+        XCTAssertEqual(HomePolicy.order("???").joined(),"dhurlf")
+        XCTAssertEqual(HomePolicy.order("ddrhf").count,6)
+        func status(_ loaded:Bool,_ enabled:Int,_ matches:Int,_ failed:Bool=false,_ offline:Bool=false,_ hidden:Bool=false)->HomePolicy.State {
+            HomePolicy.state(started:true,loaded:loaded,enabled:enabled,matching:matches,failed:failed,offline:offline,hidden:hidden)
+        }
+        XCTAssertEqual(status(false,0,0),.loading)
+        XCTAssertEqual(status(true,0,0),.unavailable)
+        XCTAssertEqual(status(true,4,0),.noMatch)
+        XCTAssertEqual(status(true,4,1,true),.partial)
+        XCTAssertEqual(status(true,4,1,true,true),.cached)
+        XCTAssertEqual(status(true,0,0,true,true),.offline)
+        XCTAssertEqual(status(true,0,0,true),.failed)
+        XCTAssertEqual(status(true,4,1,false,false,true),.hidden)
+        XCTAssertEqual(status(true,4,1),.ready)
+    }
+}

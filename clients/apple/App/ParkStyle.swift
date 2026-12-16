@@ -86,7 +86,7 @@ struct ShortcutLayout: Codable {
     static let keys = ["浏览历史","作品排行","网站排行","全部站点","订阅"]
     var order = keys
     var hidden = Set<String>()
-    var columns = 3
+    var columns = 4
     static func read(_ data:Data) -> Self {
         guard let value=try? JSONDecoder().decode(Self.self,from:data),
               value.order.sorted()==keys.sorted(), (2...5).contains(value.columns) else { return Self() }

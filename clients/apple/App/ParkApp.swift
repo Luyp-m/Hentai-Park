@@ -216,6 +216,8 @@ struct ParkApp: App {
         } catch { failed = true }
     }
 
+    func acceptHome(_ value:LibraryPrivacy) { privacy=value }
+
     func updatePreference(_ name: String, json: String) async {
         guard !busy else { return }
         busy = true
@@ -795,7 +797,7 @@ private enum LibraryDestination {
                     HStack {
                         Text(access.tr(labels[index])).parkHeading()
                         Spacer()
-                        HomeBlocks(order:$blocks,hidden:$hiddenBlocks,works:rows,privateMode:access.privacy?.incognito != false,tr:access.tr)
+                        HomeBlocks(order:$blocks,hidden:$hiddenBlocks,session:model.session,access:access,refresh:$homeRefresh,works:rows,privateMode:access.privacy?.incognito != false,tr:access.tr)
                     }.listRowSeparator(.hidden)
                 } else { Text(access.tr(labels[index])).parkHeading() }
                 if index == 2 {
@@ -832,11 +834,20 @@ private enum LibraryDestination {
                     Text(access.tr("下载失败"))
                     Button(access.tr("重试")) { downloads.refresh(); retry += 1 }
                 }
+                if index == 0 && !HomeBlocks.visible(blocks,hiddenBlocks).contains("d") {
+                    Button { destination = .search } label: { Label(access.tr("搜索"),systemImage:"magnifyingglass") }
+                    if HomeBlocks.visible(blocks,hiddenBlocks).isEmpty {
+                        Text(access.tr("暂无内容")+" · "+access.tr("首页布局"))
+                    }
+                }
                 ForEach(index == 0 ? HomeBlocks.visible(blocks, hiddenBlocks) : ["h"], id: \.self) { block in
                 if index == 0 && block == "l" {
                     if let session = model.session, access.privacy?.incognito == false {
                         LaterShelf(session:session,locale:access.locale,tr:access.tr)
                     }
+                }
+                if block == "u",access.privacy?.incognito == false,let session=model.session {
+                    FrequentSites(session:session,tr:access.tr) { destination = .site($0) }
                 }
                 if block == "r",access.privacy?.incognito == false, let session=model.session {
                     RecentSites(session:session,tr:access.tr) { destination = .site($0) }
@@ -1979,6 +1990,7 @@ private struct HomeRefresh: ViewModifier {
     let open: (InstalledSite) -> Void
     @State private var sites: [InstalledSite] = []
     @State private var loadedSites = false
+    @State private var offline = false
     @State private var failed = false
     @State private var attempt = 0
     @SceneStorage("park.home.dimension") private var dimension = "all"
@@ -1987,7 +1999,6 @@ private struct HomeRefresh: ViewModifier {
     @State private var saving = false
     @State private var expanded = Set<String>()
     @State private var hidden = Set<String>()
-    @State private var layout = false
     @AppStorage("park.promoteAuthors") private var promoteAuthors = true
     @EnvironmentObject private var previewStore: ParkPreviewStore
     @Environment(\.dataSavingMode) private var savingMode
@@ -2002,59 +2013,29 @@ private struct HomeRefresh: ViewModifier {
         }
     }
 
-    private func save(dimension: String, media: String) {
-        guard !saving else { return }
-        saving = true
-        Task {
-            defer { saving = false }
-            do {
-                try await session.setDiscoveryScope(dimension: dimension, media: media)
-                self.dimension = dimension
-                self.media = media
-                failed = false
-            } catch { failed = true }
+    private var feedState: HomePolicy.State {
+        let enabled=sites.filter { $0.enabled && $0.unavailable != true }
+        let match=categories.contains { option in
+            (interests.isEmpty || interests.contains(option.id)) &&
+            enabled.contains { ($0.isBrowsableSite && $0.category == option.id) || $0.offersReference(in:option.id) }
         }
+        return HomePolicy.state(started:true,loaded:loadedSites,enabled:enabled.count,matching:match ? 1:0,failed:failed,offline:offline,hidden:false)
     }
 
     var body: some View {
         Section(header: Text(tr("首页兴趣")).font(.headline).textCase(nil)) {
-            DisclosureGroup(tr("编辑")) {
-            HStack {
-                TranslationControls(page: translation, tr: tr)
-                Spacer()
-                Button { layout = true } label: { Label(tr("首页布局"),systemImage:"slider.horizontal.3") }
-                    .labelStyle(.iconOnly)
-                    .parkPanel(isPresented:$layout) {
-                        HomeLayoutEditor(session:session,tr:tr,initial:order) { order = $0; layout = false }
-                    }
-                Button(tr("刷新")) { if !dataSaver { previewStore.feedRevision += 1 }; attempt += 1 }
-            }.buttonStyle(.borderless)
-            if !incognito { Toggle(tr("优先显示关注作者"), isOn: $promoteAuthors) }
-            Picker(tr("内容范围"), selection: Binding(get: { dimension }, set: { save(dimension: $0, media: media) })) {
-                Text(tr("全部")).tag("all")
-                Text(tr("二次元")).tag("twoD")
-                Text(tr("三次元")).tag("threeD")
-            }.pickerStyle(.menu).disabled(saving)
-            Picker(tr("媒体类型"), selection: Binding(get: { media }, set: { save(dimension: dimension, media: $0) })) {
-                Text(tr("全部")).tag("all")
-                Text(tr("图片")).tag("image")
-                Text(tr("视频")).tag("video")
-                Text(tr("音频")).tag("voice")
-                Text(tr("其他")).tag("other")
-            }.pickerStyle(.menu).disabled(saving)
-            }
-            if failed { Button(tr("站点加载失败，请重试")) { attempt += 1 } }
-            if !loadedSites && !failed { ProgressView() }
-            if !failed && loadedSites && !categories.contains(where: { entry in
-                (interests.isEmpty || interests.contains(entry.id)) && sites.contains(where:{ ($0.isBrowsableSite && $0.category == entry.id) || $0.offersReference(in:entry.id) })
-            }) {
+            TranslationControls(page:translation,tr:tr)
+            switch feedState {
+            case .initial,.loading: ProgressView()
+            case .offline,.failed,.cached,.partial:
+                Button(tr("站点加载失败，请重试")) { attempt += 1 }
+            case .unavailable,.noMatch,.hidden:
                 Text(tr("暂无内容")).foregroundColor(.secondary)
-                if dimension != "all" || media != "all" {
-                    Button(tr("全部")) { save(dimension:"all",media:"all") }
-                } else { Button(tr("刷新")) { attempt += 1 } }
+                Button(tr("刷新")) { attempt += 1 }
+            case .ready: EmptyView()
             }
             ForEach(categories) { option in
-                let rows = displayOrder.ordered(sites.filter { $0.isBrowsableSite && $0.category == option.id })
+                let rows = displayOrder.ordered(sites.filter { $0.enabled && $0.isBrowsableSite && $0.category == option.id })
                 let catalogs = displayOrder.ordered(sites.filter { $0.offersReference(in: option.id) })
                 if (!rows.isEmpty || !catalogs.isEmpty) && (interests.isEmpty || interests.contains(option.id)) {
                     DisclosureGroup(isExpanded: Binding(get: { expanded.contains(option.id) }, set: { yes in
@@ -2124,10 +2105,10 @@ private struct HomeRefresh: ViewModifier {
                 expanded = Set(settings.homeExpandedDomains ?? [])
                 hidden = Set(settings.homeHiddenSources ?? [])
                 sites = values
-                loadedSites = true
+                loadedSites = true; offline=false
                 capabilities(values)
                 failed = false
-            } catch { if !Task.isCancelled { failed = true } }
+            } catch { if !Task.isCancelled { failed = true; offline = (error as? URLError)?.code == .notConnectedToInternet } }
         }.parkPanel(item: $optionsSite) { site in
             SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr,
                              changed: { attempt += 1 }, signedIn: { optionsSite = nil })
@@ -3363,41 +3344,175 @@ private struct AppleSettingsForm<Content: View>: View {
     }
 }
 
-@MainActor private struct HomeLayoutEditor: View {
+@MainActor private struct FrequentSites: View {
     let session:ProgressSession
     let tr:(String)->String
-    let initial:[String]
-    let done:([String])->Void
-    @State private var limit = 6
-    @State private var width = 128
-    @State private var mutedData=Data()
-    @State private var reset=false
-    @State private var clearMuted=false
-    @State private var ids = [String]()
-    @State private var busy = false
-    @State private var failed = false
+    let open:(InstalledSite)->Void
+    @Environment(\.usageAllowed) private var enabled
+    @State private var rows=[InstalledSite]()
+    @State private var failed=false
+    @State private var retry=0
+    @AppStorage("park.usage.hidden") private var hidden=""
+    @AppStorage("park.frequent.limit") private var count=6
     var body:some View {
-        VStack {
-            ParkSheetTitle(title:tr("首页布局"),closeLabel:tr("保存")) {
-                busy = true
-                Task {
-                    defer { busy = false }
-                    do {
-                        let json = String(decoding:try JSONEncoder().encode(ids),as:UTF8.self)
-                        try await session.setPreference("domainOrder",json:json)
-                        let defaults = UserDefaults.standard
-                        defaults.set(limit,forKey:"park.preview.limit")
-                        defaults.set(width,forKey:"park.preview.width")
-                        if clearMuted { defaults.set(Data(),forKey:"park.home.muted") }
-                        done(ids)
-                    } catch { failed = true }
+        Group {
+            if enabled && !rows.isEmpty {
+                Section(header:Text(tr("常用网站"))) {
+                    ParkFilterStrip {
+                        ForEach(rows.prefix(count),id:\.key) { site in Button(site.name ?? site.key) { open(site) } }
+                    }
                 }
-            }.padding(.horizontal)
-            if failed { Text(tr("保存失败，请重试")) }
-            List {
-                if !mutedData.isEmpty { Button(tr("不感兴趣")+" · "+tr("重置")) { mutedData=Data(); clearMuted=true } }
-                Stepper(tr("预览")+" · \(limit)",value:$limit,in:2...12,step:2)
-                Stepper(tr("图片")+" · \(width) pt",value:$width,in:112...192,step:16)
+            }
+            if enabled && failed { Button(tr("重试")) { retry += 1 } }
+        }.task(id:"\(enabled)-\(retry)-\(hidden)") {
+            rows=[]; failed=false
+            guard enabled, let library=InstalledSources.library else { return }
+            do {
+                let sites=try await session.sites(library)
+                let data=try await PersonalSites.shared.rows(days:30)
+                let excluded=Set(hidden.split(separator:"\n").map(String.init))
+                let ranked=await Task.detached {
+                    SiteMetric.ranked(data,by:1,now:Date().timeIntervalSince1970,browser:[])
+                }.value
+                try Task.checkCancellation()
+                let byKey=Dictionary(sites.filter { $0.enabled && $0.unavailable != true && !excluded.contains($0.key) }.map { ($0.key,$0) },uniquingKeysWith:{a,_ in a})
+                rows=ranked.compactMap { byKey[$0.id] }
+            } catch { if !Task.isCancelled { failed=true } }
+        }
+    }
+}
+
+private struct HomeBlocks:View {
+    static let original="dhurlf"
+    static func list(_ value:String)->[String] {
+        HomePolicy.order(value)
+    }
+    static func visible(_ value:String,_ excluded:String)->[String] {
+        let result = list(value).filter { !excluded.contains($0) }
+        return result
+    }
+    @Binding var order:String
+    @Binding var hidden:String
+    let session:ProgressSession?
+    @ObservedObject var access:LibraryAccess
+    @Binding var refresh:Int
+    @State private var limit=6
+    @State private var width=128
+    @State private var frequent=6
+    @State private var promote=true
+    @State private var clearMuted=false
+    @State private var ids=[String]()
+    @State private var selected=Set<String>()
+    @State private var dimension="all"
+    @State private var media="all"
+    @State private var saving=false
+    @State private var saveFailed=false
+    @State private var sources=[InstalledSite]()
+    @State private var excludedSites=Set<String>()
+    @State private var originalSites=Set<String>()
+    @State private var sourceError=false
+    let works:[LibraryWork]
+    let privateMode:Bool
+    let tr:(String)->String
+    @State private var editing=false
+    @State private var confirming=false
+    @State private var draft = [String]()
+    @State private var excluded = Set<String>()
+    @AppStorage("park.shortcuts.v1") private var shortcutData=Data()
+    @State private var shortcuts=ShortcutLayout()
+    @State private var undo: ([String],Set<String>,ShortcutLayout)?
+    private let labels=["u":"常用网站","l":"稍后看","d":"搜索","r":"最近访问","h":"继续看","f":"推荐"]
+    private func begin() {
+        let defaults=UserDefaults.standard
+        limit=defaults.object(forKey:"park.preview.limit") as? Int ?? 6
+        frequent=defaults.object(forKey:"park.frequent.limit") as? Int ?? 6
+        width=defaults.object(forKey:"park.preview.width") as? Int ?? 128
+        promote=defaults.object(forKey:"park.promoteAuthors") as? Bool ?? true
+        clearMuted=false; saveFailed=false
+        let prefs=access.privacy
+        dimension=prefs?.homeDimension ?? "all"; media=prefs?.homeMedia ?? "all"
+        ids=discoveryDomains(order:prefs?.domainOrder ?? [],dimension:"all",media:"all")
+        selected=Set(prefs?.homeCategories ?? [])
+        excludedSites=Set(prefs?.homeHiddenSources ?? [])
+        originalSites=excludedSites
+        shortcuts=ShortcutLayout.read(shortcutData)
+        draft=Self.list(order)
+        excluded=Set(draft.filter { hidden.contains($0) })
+        undo=nil
+        editing=true
+    }
+    private func save() {
+        guard !saving,let session,let prefs=access.privacy,excluded.count < draft.count else { return }
+        saving=true
+        Task {
+            defer { saving=false }
+            do {
+                let data=try JSONEncoder().encode(shortcuts)
+                func write(_ key:String,_ values:[String]) async throws {
+                    try await session.setPreference(key,json:String(decoding:try JSONEncoder().encode(values),as:UTF8.self))
+                }
+                let changed=originalSites.symmetricDifference(excludedSites)
+                do {
+                    if ids != (prefs.domainOrder ?? []) { try await write("domainOrder",ids) }
+                    if selected != Set(prefs.homeCategories ?? []) { try await write("homeCategories",selected.sorted()) }
+                    if dimension != prefs.homeDimension || media != prefs.homeMedia {
+                        try await session.setDiscoveryScope(dimension:dimension,media:media)
+                    }
+                    for key in changed { _=try await session.setHomeSite(key,visible:!excludedSites.contains(key)) }
+                    access.acceptHome(try await session.privacySettings())
+                } catch {
+                    try? await write("domainOrder",prefs.domainOrder ?? [])
+                    try? await write("homeCategories",prefs.homeCategories ?? [])
+                    try? await session.setDiscoveryScope(dimension:prefs.homeDimension ?? "all",media:prefs.homeMedia ?? "all")
+                    for key in changed { _=try? await session.setHomeSite(key,visible:!originalSites.contains(key)) }
+                    throw error
+                }
+                let defaults=UserDefaults.standard
+                defaults.set(limit,forKey:"park.preview.limit")
+                defaults.set(width,forKey:"park.preview.width")
+                defaults.set(frequent,forKey:"park.frequent.limit")
+                defaults.set(promote,forKey:"park.promoteAuthors")
+                if clearMuted { defaults.set(Data(),forKey:"park.home.muted") }
+                shortcutData=data; order=draft.joined(); hidden=excluded.sorted().joined()
+                if !changed.isEmpty || ids != (prefs.domainOrder ?? []) || dimension != prefs.homeDimension || media != prefs.homeMedia { refresh += 1 }
+                editing=false
+            } catch { saveFailed=true }
+        }
+    }
+    private var options: some View {
+        Group {
+            Section(header:Text(tr("首页兴趣"))) {
+                Picker(tr("内容范围"),selection:$dimension) {
+                    Text(tr("全部")).tag("all"); Text(tr("二次元")).tag("twoD"); Text(tr("三次元")).tag("threeD")
+                }
+                Picker(tr("媒体类型"),selection:$media) {
+                    Text(tr("全部")).tag("all"); Text(tr("图片")).tag("image"); Text(tr("视频")).tag("video")
+                    Text(tr("音频")).tag("voice"); Text(tr("其他")).tag("other")
+                }
+                if !privateMode { Toggle(tr("优先显示关注作者"),isOn:$promote) }
+                DisclosureGroup(tr("分类")) {
+                    Button(tr("全部")) { selected=[] }
+                    ForEach(appleCategoryOptions) { item in
+                        Toggle(tr(item.label),isOn:Binding(get:{selected.isEmpty || selected.contains(item.id)},set:{ on in
+                            if selected.isEmpty { selected=Set(appleCategoryOptions.map(\.id)) }
+                            if on { selected.insert(item.id) } else if selected.count>1 { selected.remove(item.id) }
+                        }))
+                    }
+                }
+                DisclosureGroup(tr("全部站点")) {
+                    if sourceError { Text(tr("站点加载失败，请重试")) }
+                    ForEach(sources) { site in
+                        Toggle(site.name ?? site.key,isOn:Binding(get:{ !excludedSites.contains(site.key) },set:{ show in
+                            if show { excludedSites.remove(site.key) } else { excludedSites.insert(site.key) }
+                        }))
+                    }
+                }
+            }
+            Section(header:Text(tr("预览"))) {
+                Stepper(tr("预览")+" · "+String(limit),value:$limit,in:2...12,step:2)
+                Stepper(tr("图片")+" · "+String(width)+" pt",value:$width,in:112...192,step:16)
+                if !privateMode { Stepper(tr("常用网站")+" · "+String(frequent),value:$frequent,in:2...12) }
+                Toggle(tr("不感兴趣")+" · "+tr("重置"),isOn:$clearMuted)
                 ForEach(ids,id:\.self) { id in
                     HStack {
                         Text(tr(appleCategoryOptions.first { $0.id == id }?.label ?? id))
@@ -3410,53 +3525,13 @@ private struct AppleSettingsForm<Content: View>: View {
                         }
                     }.buttonStyle(.borderless)
                 }.onMove { ids.move(fromOffsets:$0,toOffset:$1) }
-                Button(tr("重置")) { reset=true }
-                    .confirmationDialog(tr("首页布局"),isPresented:$reset) {
-                        Button(tr("重置"),role:.destructive) { ids=discoveryDomains(order:[],dimension:"all",media:"all"); limit=6; width=128 }
-                    }
             }
-        }.disabled(busy).interactiveDismissDisabled(busy)
-         .onAppear {
-            let defaults = UserDefaults.standard
-            limit=defaults.object(forKey:"park.preview.limit") as? Int ?? 6
-            width=defaults.object(forKey:"park.preview.width") as? Int ?? 128
-            mutedData=defaults.data(forKey:"park.home.muted") ?? Data()
-            ids=discoveryDomains(order:initial,dimension:"all",media:"all") }
-    }
-}
-
-private struct HomeBlocks:View {
-    static let original="dhrlf"
-    static func list(_ value:String)->[String] {
-        (value.count == original.count && Set(value)==Set(original) ? value : original).map { String($0) }
-    }
-    static func visible(_ value:String,_ excluded:String)->[String] {
-        let result = list(value).filter { !excluded.contains($0) }
-        return result.isEmpty ? ["d"] : result
-    }
-    @Binding var order:String
-    @Binding var hidden:String
-    let works:[LibraryWork]
-    let privateMode:Bool
-    let tr:(String)->String
-    @State private var editing=false
-    @State private var confirming=false
-    @State private var draft = [String]()
-    @State private var excluded = Set<String>()
-    @AppStorage("park.shortcuts.v1") private var shortcutData=Data()
-    @State private var shortcuts=ShortcutLayout()
-    @State private var undo: ([String],Set<String>,ShortcutLayout)?
-    private let labels=["l":"稍后看","d":"搜索","r":"最近访问","h":"继续看","f":"推荐"]
-    private func begin() {
-        shortcuts=ShortcutLayout.read(shortcutData)
-        draft=Self.list(order)
-        excluded=Set(draft.filter { hidden.contains($0) })
-        undo=nil
-        editing=true
+        }
     }
     var body:some View {
         Button(action:begin) { Label(tr("编辑"),systemImage:"slider.horizontal.3").labelStyle(.iconOnly).frame(minWidth:44,minHeight:44) }
         .buttonStyle(.borderless)
+        .onLongPressGesture { begin() }
         .parkPanel(isPresented:$editing) {
             VStack {
                 HStack {
@@ -3464,14 +3539,7 @@ private struct HomeBlocks:View {
                     Spacer()
                     Text(tr("首页布局")).font(.headline)
                     Spacer()
-                    Button(tr("完成")) {
-                        guard Set(draft)==Set(Self.list(Self.original)), excluded.count < draft.count else { return }
-                        guard let data=try? JSONEncoder().encode(shortcuts) else { return }
-                        shortcutData=data
-                        order=draft.joined()
-                        hidden=excluded.sorted().joined()
-                        editing=false
-                    }.disabled(excluded.count == draft.count)
+                    Button(tr("完成"),action:save).disabled(excluded.count == draft.count || session == nil)
                 }.padding()
                 List {
                     ForEach(draft,id:\.self) { code in
@@ -3497,6 +3565,8 @@ private struct HomeBlocks:View {
                             shortcuts.order.move(fromOffsets:indices,toOffset:to)
                         }.moveDisabled(privateMode)
                     }
+                    options
+                    if saveFailed { Text(tr("保存失败，请重试")) }
                     if let previous=undo {
                         Button(tr("撤销")) { draft=previous.0; excluded=previous.1; shortcuts=previous.2; undo=nil }
                     }
@@ -3518,6 +3588,16 @@ private struct HomeBlocks:View {
                 #if os(iOS)
                 .environment(\.editMode,.constant(.active))
                 #endif
+            }.disabled(saving).interactiveDismissDisabled(saving)
+            .task {
+                guard let session, let library=InstalledSources.library else { return }
+                do {
+                    let all=try await session.sites(library)
+                    let latest=try await session.privacySettings()
+                    try Task.checkCancellation()
+                    sources=all.filter { $0.entryFeed != nil }
+                    excludedSites=Set(latest.homeHiddenSources ?? []); originalSites=excludedSites; sourceError=false
+                } catch { sourceError=true }
             }
         }
     }
