@@ -163,6 +163,8 @@ Sources that allow anonymous access but require login for recommendations declar
 
 The client reserves `siteUserAgent`, `siteRequestHeaders`, and `siteCookieImport`. Plugins do not declare these site settings and cannot read them through `this.config`.
 
+Android browser requests apply supported custom site headers and reject automatic redirects to prevent header leakage to other origins. Headers forbidden by the browser cause a configuration error. Site windows attach these headers to the initial navigation only and block cross-host redirects when custom headers are present.
+
 `feeds[].options`, `searchFilters` and `settings` share one format:
 
 ```js
@@ -348,6 +350,10 @@ Implement `searchSuggestions(keyword, context = {})` to export `capabilities.sea
 
 `interaction(workId, {type, value}) → [{type, value, canUnset?}]` · `type: like | favorite | rating`
 
+- `favorites({folder?, page, cursor?}) → {items, hasNext, cursor?}` Pages through the current account’s favorites. Omit the folder to list all favorites.
+- `favoriteFolders() → [{id, name}]` Returns folder names and string IDs.
+- `favoriteTarget: true` · `interaction(workId, {type: 'favorite', value: true, folder})` Declare this with the interaction method to select a folder. Return the same `folder` in the favorite state after server verification.
+
 `detail.relatedSections` groups recommendations by their actual relationship. `related(workId, {page, cursor})` returns a `WorkPage`; omit credentials from cursors. Use `resolveLink(id)` only for a declared site share link and return the canonical work ID.
 
 ### Lists: `feed` / `search`
@@ -445,6 +451,8 @@ async textChapter(id, chapterId) {
 ### Online games: `onlineGame`
 
 Online game plugins declare `type: 'game', category: 'onlineGame'`; works set `mediaKind: 'game'`. On play, `onlineGame(workId)` returns `{kind: 'html', url, storageId?}`; Flash returns `{kind: 'flash', url, player, storageId?}`, with a SWF URL and a Ruffle script on the same host. URLs must use HTTPS on port 443 without credentials. `storageId` is the stable site-specific game identity, falling back to workId, and must not contain credentials.
+
+On Web, the optional `resourceDomains` array can list up to 32 domains for game subresources. The existing navigation permissions still apply to the main document and iframes.
 
 
 ### Games: `gameResources` / `resolveGameResource`
@@ -774,3 +782,5 @@ Read form actions, hidden fields, pagination and redirects from the site without
 ## Tavern
 
 A tavern source declares `type: 'tavern', category: 'tavern'` and returns list items with `mediaKind: 'tavern'` and `tavernKind: 'character' | 'lorebook'`. Implementing `tavernAsset(id)` exports that capability. Return a complete JSON object as `{kind, format: 'json', data}`, or a PNG containing standard card metadata as `{kind: 'character', format: 'png', url}`. The URL and every redirect must use credential-free public HTTPS within declared domains; the limit is 12 MiB. Do not return a cover-only image or execute external scripts.
+
+Clients using the shared Rust service and the Web server also accept character cards as `{kind: 'character', format: 'charx', url}`. They read the root `card.json` and save it as a JSON character card. The archive is streamed to a temporary file with a 192 MiB limit. The extracted card is limited to 12 MiB.

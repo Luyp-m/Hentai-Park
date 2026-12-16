@@ -53,6 +53,8 @@ import SwiftUI
   }
   @State private var history: [String] = []
   @State private var historyError = false
+  @State private var historyEpoch=UUID()
+  @State private var initialConsumed=false
   @State private var selectedDomain = ""
   @State private var availableDomains: [String] = []
   private var domain: String? { category ?? (selectedDomain.isEmpty ? nil : selectedDomain) }
@@ -68,9 +70,41 @@ import SwiftUI
   @State private var rows: [SiteSearchSection] = []
   @State private var group: String?
   @State private var selected: (site: InstalledSite, item: SiteWork)?
+  @State private var suggestedRoute:(site:InstalledSite,word:String)?
+  private struct WorkChoice:Identifiable{
+    let site:InstalledSite
+    let work:String
+    var id:[String]{[site.key,work]}
+  }
+  @State private var direct:WorkChoice?
+  @State private var choices:[WorkChoice]=[]
+  @State private var choicesFor:[String]=[]
+  @State private var referenceError=false
+  private var referenceKey:[String]{
+    let word=query.trimmingCharacters(in:.whitespacesAndNewlines)
+    guard !incognito,!metadataOnly,!word.isEmpty,group==nil,direct==nil,suggestedRoute==nil,selected==nil else{return []}
+    return [word,domain ?? "",locale]
+  }
+  @State private var suggestions:[String:[SiteQuerySuggestion]]=[:]
+  @State private var suggestionsFor:[String]=[]
+  private var suggestionSites:[InstalledSite]{
+    guard let scope,!metadataOnly else{return []}
+    return scope.sites.filter{$0.searchSuggestions && !scope.excluded.contains($0.key)}
+  }
+  private var suggestionKey:[String]{
+    guard !incognito,typing,suggestedRoute==nil,selected==nil,group==nil else{return []}
+    let word=query.trimmingCharacters(in:.whitespacesAndNewlines)
+    guard !word.isEmpty else{return []}
+    return [word,locale]+suggestionSites.map(\.key)
+  }
   @State private var choosing = false
   @State private var excluded = Set<String>()
   @State private var saving = false
+  @State private var revealBlocked=false
+  @State private var hidePreviews=false
+  @State private var translatePrompt=false
+  @State private var translatedWords:[String]=[]
+  @State private var confirmReveal=false
   @State private var status: String?
 
   #if os(iOS)
@@ -83,7 +117,7 @@ import SwiftUI
   @State private var pendingSearch = false
   @State private var expandHistory = false
   @State private var saveData = true
-  private var suggestions:[String] {
+  private var localSuggestions:[String] {
     let value = query.trimmingCharacters(in:.whitespacesAndNewlines)
     guard !incognito, typing, !value.isEmpty, !metadataOnly else { return [] }
     var seen = Set<String>()
@@ -102,14 +136,37 @@ import SwiftUI
       $0.key.localizedCaseInsensitiveContains(siteFilter) }
   }
 
+  @ViewBuilder private var siteHints: some View {
+    if !incognito, typing, !query.isEmpty, !metadataOnly {
+      ParkFilterStrip {
+        if choicesFor == referenceKey {
+          ForEach(choices) { hit in
+            Button((hit.site.name ?? hit.site.key)+" · "+hit.work) { typing=false; direct=hit }
+          }
+        }
+        if suggestionsFor == suggestionKey {
+          ForEach(suggestionSites) { source in
+            if let matches=suggestions[source.key], !matches.isEmpty {
+              Menu(source.name ?? source.key) {
+                ForEach(matches,id:\.keyword) { match in
+                  Button(match.label) { typing=false; suggestedRoute=(source,match.keyword) }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   private var searchHeader: some View {
     HStack(spacing: 8) {
       if !nativeBar { ParkBack(title: tr("返回"), action: back) }
       ParkSearchField(text: $query, focus: $typing, tr: tr, identifier: "aggregate-keyword",
-                      submit: submit, clear: {
+                      submit: { submit() }, clear: {
         term = ""; group = nil; rows = []; revision += 1; pendingSearch = false
       })
-      Button(action: submit) {
+      Button(action: { submit() }) {
         Image(systemName: "arrow.forward.circle.fill").font(.title)
           .frame(width: 44, height: 44)
       }.accessibilityLabel(Text(tr("搜索"))).accessibilityIdentifier("aggregate-submit")
@@ -120,6 +177,15 @@ import SwiftUI
   @ViewBuilder private var filters: some View {
     if !metadataOnly || category == nil {
       ParkFilterStrip {
+        if !metadataOnly {
+          Menu(tr("更多")) {
+            Button(tr("多语言搜索")) { typing=false; translatePrompt=true }.disabled(query.isEmpty)
+            Button(tr(revealBlocked ? "隐藏被过滤内容":"显示被过滤内容")) {
+              if revealBlocked { setReveal(false) } else { confirmReveal=true }
+            }
+            Button(tr(hidePreviews ? "显示预览内容":"隐藏预览内容")) { hidePreviews.toggle() }
+          }
+        }
         if category == nil && !metadataOnly && !availableDomains.isEmpty {
           Menu {
             Picker(tr("内容分类"), selection: $selectedDomain) {
@@ -324,7 +390,8 @@ import SwiftUI
           ForEach(row.items.prefix(overview ? (combine ? 0 : 3) : row.items.count)) { item in
             if metadataOnly ? row.site.metadataDetail : row.site.detail {
               Button { typing = false; selected = (row.site, item) } label: {
-                ParkResult(item: item, session: session, source: row.site.key) { Text(item.title) }
+                if hidePreviews { Text(item.title) }
+                else { ParkResult(item: item, session: session, source: row.site.key) { Text(item.title) } }
               }.buttonStyle(.plain)
             } else { Text(item.title) }
           }
@@ -357,10 +424,11 @@ import SwiftUI
   }
 
   var body: some View {
-    ParkDrill(presented: selected != nil && InstalledSources.library != nil,
-              pop: { selected = nil }, destinationTitle: selected?.site.name ?? selected?.site.key ?? tr("详情")) {
+    ParkDrill(presented: (selected != nil || suggestedRoute != nil || direct != nil) && InstalledSources.library != nil,
+              pop: { selected = nil; suggestedRoute = nil; direct = nil }, destinationTitle: selected?.site.name ?? selected?.site.key ?? tr("详情")) {
       VStack(alignment: .leading, spacing: 8) {
         searchHeader
+        siteHints
         if !metadataOnly && !query.isEmpty {
           let options = QueryAlias.variants(query,aliases:aliases)
           if !options.isEmpty {
@@ -374,9 +442,9 @@ import SwiftUI
             Button(tr("已缓存")+" · "+tr("刷新")) { memory[cacheKey]=nil; submit() }.font(.caption)
           }
         }
-        if !suggestions.isEmpty {
+        if !localSuggestions.isEmpty {
           ParkFilterStrip {
-            ForEach(suggestions,id:\.self) { word in
+            ForEach(localSuggestions,id:\.self) { word in
               Button { query = word; submit() } label: { Label(word,systemImage:"magnifyingglass").lineLimit(1) }
             }
           }
@@ -420,9 +488,15 @@ import SwiftUI
       }
 
     } next: {
-      if let selected, let library = InstalledSources.library {
+      if let direct,let library=InstalledSources.library {
+        SiteDetails(session:session,library:library,site:direct.site,workId:direct.work,preview:nil,locale:locale,incognito:incognito,tr:tr){self.direct=nil}
+      }else if let target=suggestedRoute,let library=InstalledSources.library {
+        SourceResults(session:session,library:library,site:target.site,locale:locale,incognito:incognito,tr:tr,
+                      startingTag:DetailSearchTag(name:target.word),close:{suggestedRoute=nil})
+          .id([target.site.key,target.word])
+      }else if let selected, let library = InstalledSources.library {
         if metadataOnly {
-          ReferenceDetailPage(session: session, library: library, site: selected.site, id: selected.item.id, tr: tr) { self.selected = nil }
+          ReferenceDetailPage(session: session, library: library, site: selected.site, id: selected.item.id, locale:locale,incognito:incognito,domain:domain,tr: tr) { self.selected = nil }
         } else { SiteDetails(session: session, library: library, site: selected.site, workId: selected.item.id,
                     preview: selected.item, locale: locale, incognito: incognito, tr: tr) {
           self.selected = nil
@@ -436,6 +510,43 @@ import SwiftUI
     #else
     .onAppear { if initialKeyword.isEmpty { typing = true } }
     #endif
+    .task(id:referenceKey){
+      let key=referenceKey;choices=[];choicesFor=[]
+      guard let word=key.first,let lib=InstalledSources.library else{return}
+      do{
+        let matches=try await session.recognizedSearchWorks(lib,keyword:word,category:domain,linksOnly:false)
+        try Task.checkCancellation();guard key==referenceKey else{return}
+        choices=matches.map{WorkChoice(site:$0.0,work:$0.1)};choicesFor=key
+      }catch{}
+    }.task(id:suggestionKey){
+      let key=suggestionKey;suggestions=[:];suggestionsFor=key
+      guard key.count>2,let library=InstalledSources.library,let word=key.first else{return}
+      do{try await Task.sleep(nanoseconds:300_000_000)}catch{return}
+      let sites=suggestionSites
+      // At most four active suggestion requests. One failing site does not remove another's rows.
+      for i in stride(from:0,to:sites.count,by:4){
+        await withTaskGroup(of:(String,[SiteQuerySuggestion]).self){g in
+          for source in sites[i..<min(i+4,sites.count)]{
+            g.addTask{[session,locale] in
+              let value=(try? await session.querySuggestions(library,site:source,keyword:word,locale:locale)) ?? []
+              return (source.key,value)
+            }
+          }
+          for await (source,value) in g{
+            guard !Task.isCancelled,key==suggestionKey else{g.cancelAll();return}
+            suggestions[source]=value
+          }
+        }
+        if Task.isCancelled || key != suggestionKey{return}
+      }
+    }.onChange(of:incognito){_ in
+      memory.removeAll();cached=false;scope=nil;historyEpoch=UUID();history=[];historyError=false;initialConsumed=true
+      typing=false;suggestions=[:];suggestedRoute=nil;selected=nil
+      choices=[];choicesFor=[];direct=nil
+      translatedWords=[];translatePrompt=false
+      revealBlocked=false;hidePreviews=false
+      query="";term="";rows=[];group=nil;revision+=1;reload+=1
+    }
     .task(id: reload) {
       guard scope == nil else { return }
       do {
@@ -462,7 +573,7 @@ import SwiftUI
         }
         if preset != nil { submit() }
         else if expandedScope && !query.isEmpty { submit() }
-        else if !initialKeyword.isEmpty && term.isEmpty { query = initialKeyword; submit() }
+        else if !initialConsumed && !initialKeyword.isEmpty && term.isEmpty { initialConsumed=true; query = initialKeyword; submit() }
         status = nil
       } catch { if !Task.isCancelled { status = "站点加载失败，请重试" } }
     }.task(id: term) {
@@ -478,11 +589,11 @@ import SwiftUI
     }.task(id: revision) {
       guard let library = InstalledSources.library, let scope, !term.isEmpty else { return }
       let snapshotKey=cacheKey
-      let cacheEnabled=useCache && !incognito && !metadataOnly
+      let cacheEnabled=useCache && !incognito && !metadataOnly && !revealBlocked && translatedWords.isEmpty
       if cacheEnabled && rows.isEmpty, let prior=memory[snapshotKey], Date().timeIntervalSince(prior.time)<180 {
         rows=prior.rows; cached=true; pendingSearch=false
       }
-      let batch = AggregateSearch(session: session, library: library, keyword: term, scope: scope, resuming: rows)
+      let batch = AggregateSearch(session: session, library: library, keyword: term, scope: scope, revealBlocked: revealBlocked, translatedKeywords: translatedWords, resuming: rows)
       active = batch
       await batch.start()
       for await snapshot in batch.updates {
@@ -506,7 +617,10 @@ import SwiftUI
     .parkPanel(item:$offlineChapter) { entry in
       OfflineSearchReader(session:session,work:entry.work,initial:entry.key,locale:locale,tr:tr)
     }
-    .parkPanel(isPresented: $choosing) {
+    .alert(tr("内容已屏蔽"),isPresented:$confirmReveal){
+      Button(tr("取消"),role:.cancel){};Button(tr("继续")){setReveal(true)}
+    }
+    .sheet(isPresented: $choosing) {
       VStack(alignment: .leading) {
         ParkSheetTitle(title: tr("站点"), closeLabel: tr("取消")) { choosing = false }
         HStack {
@@ -556,21 +670,34 @@ import SwiftUI
         }
       }.padding().disabled(saving).interactiveDismissDisabled(saving).parkSheet()
     }
-  }
-
-  private func editHistory(_ edit: KeywordHistoryEdit) {
-    let key = historyScope
-    Task {
-      do {
-        let saved = try await session.searchHistory(key,edit: edit)
-        if key == historyScope { history = saved; historyError = false }
-      } catch { if key == historyScope { historyError = true } }
+    .sheet(isPresented:$translatePrompt){
+      SearchTranslationPanel(session:session,library:InstalledSources.library,original:query.trimmingCharacters(in:.whitespacesAndNewlines),tr:tr,
+                             close:{translatePrompt=false},accepted:{words in translatePrompt=false;submit(translations:words)})
     }
   }
 
-  private func submit() {
+  private func setReveal(_ flag:Bool){
+    guard revealBlocked != flag else{return}
+    revealBlocked=flag;active=nil;rows=[];revision+=1
+  }
+
+  private func editHistory(_ edit: KeywordHistoryEdit) {
+    guard !incognito && !metadataOnly else{return}
+    let key=historyScope, stamp=historyEpoch
+    Task {
+      do {
+        let saved = try await session.searchHistory(key,edit: edit)
+        if stamp==historyEpoch && key == historyScope { history = saved; historyError = false }
+      } catch { if stamp==historyEpoch && key == historyScope { historyError = true } }
+    }
+  }
+
+  private func submit(translations:[String]=[]) {
     guard scope != nil else { return }
     typing = false
+    statusReset();active=nil
+    translatedWords=translations
+    typing=false;suggestions=[:]
     group = nil
     cached=false
     term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -578,6 +705,77 @@ import SwiftUI
     if !metadataOnly && !incognito && !term.isEmpty { editHistory(.remember(term: term)) }
     rows = []
     revision += 1
+  }
+  private func statusReset(){if referenceError{referenceError=false;status=nil}}
+}
+
+@MainActor struct SearchTranslationPanel:View {
+  let session:ProgressSession
+  let library:SourceLibrary?
+  let original:String?
+  let tr:(String)->String
+  let close:()->Void
+  let accepted:([String])->Void
+  private let languages=[("zh-CN","简体中文"),("zh-TW","繁體中文"),("en","English"),("ja","日本語"),("ko","한국어"),("es","Español"),("ru","Русский"),("ar","العربية")]
+  @State private var selected=Set<String>()
+  @State private var ready=false
+  @State private var error:String?
+  @State private var loadID=0
+  @State private var operation:Task<Void,Never>?
+  @State private var generation=UUID()
+  var body:some View {
+    VStack(alignment:.leading){
+      HStack{Text(tr(original==nil ? "目标语言":"多语言搜索")).font(.headline);Spacer();Button(tr("取消")){cancel();close()}}
+      if let original{
+        Text(original).textSelection(.enabled)
+        Text(tr("将关键词翻译为所选语言，同时搜索原词和译词并合并结果。")).font(.caption)
+        Text(tr("翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。")).font(.caption).foregroundStyle(.secondary)
+      }
+      if ready {
+        List{
+          ForEach(languages.indices,id:\.self){i in
+            let opt=languages[i]
+            Toggle(opt.1,isOn:Binding(get:{selected.contains(opt.0)},set:{on in if on{selected.insert(opt.0)}else{selected.remove(opt.0)}}))
+          }
+        }.disabled(operation != nil)
+        if let error {Text(tr(error)).foregroundStyle(.secondary)}
+        Button(tr(original==nil ? "保存":"多语言搜索")){apply()}
+          .disabled(operation != nil || (original != nil && (selected.isEmpty || original?.isEmpty==true || library==nil)))
+        if operation != nil {ProgressView()}
+      }else if let error { Text(tr(error));Button(tr("重试")){self.error=nil;loadID+=1} }
+      else{ProgressView()}
+    }.padding().task(id:loadID){
+      do{let words=try await session.searchTranslationTargets();try Task.checkCancellation();selected=Set(words);ready=true}
+      catch{if !Task.isCancelled{self.error="保存失败，请重试"}}
+    }.onDisappear{cancel()}
+  }
+  private func cancel(){generation=UUID();operation?.cancel();operation=nil}
+  private func apply(){
+    guard ready,operation==nil else{return}
+    let targets=languages.map{$0.0}.filter(selected.contains)
+    let ticket=UUID();generation=ticket;error=nil
+    operation=Task{
+      defer{if ticket==generation{operation=nil}}
+      do{
+        try await session.setSearchTranslationTargets(targets);try Task.checkCancellation()
+        guard let original else{close();return}
+        guard let library else{throw SiteReadError.malformed}
+        var words:[String]=[]
+        // A failed language does not discard other translations. Scope stays inside this sheet.
+        for target in targets{
+          try Task.checkCancellation()
+          if let result=try? await session.translateTag(original,locale:target,library:library){
+            let word=result.trimmingCharacters(in:.whitespacesAndNewlines)
+            if !word.isEmpty{words.append(word)}
+          }
+        }
+        try Task.checkCancellation()
+        guard !words.isEmpty else{throw SiteReadError.malformed}
+        var seen=Set([original.lowercased()])
+        let unique=words.filter{seen.insert($0.lowercased()).inserted}
+        if ticket==generation{accepted(unique)}
+      }catch{if !Task.isCancelled,ticket==generation{self.error=original==nil ? "保存失败，请重试":"翻译失败，请重试"}}
+    }
   }
 }
 

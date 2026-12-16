@@ -125,7 +125,7 @@
     if (typeof d.host === 'string' && d.host.length <= 253 && /^[a-z0-9.-]+$/i.test(d.host)) safe.host = d.host;
     if (['native', 'browser'].includes(d.transport)) safe.transport = d.transport;
     if (['TLS_CERTIFICATE', 'TLS_HANDSHAKE', 'TLS_HANDSHAKE_TERMINATED', 'DNS', 'CONNECTION', 'CONNECT_TIMEOUT',
-      'RECEIVE_TIMEOUT', 'SEND_TIMEOUT', 'RESPONSE_STREAM', 'NETWORK'].includes(d.reason)) safe.reason = d.reason;
+      'RECEIVE_TIMEOUT', 'SEND_TIMEOUT', 'RESPONSE_STREAM', 'NETWORK', 'FIREWALL_BLOCKED'].includes(d.reason)) safe.reason = d.reason;
     return safe;
   }
 
@@ -167,7 +167,18 @@
       } catch (_) { return null; }
     },
     site(source, value, base = source.BASE || source.homepage) {
-      return url.parse(value, base, source.domains);
+      let domains = source.domains;
+      if (!Array.isArray(domains) || !domains.length) {
+        const derived = [];
+        for (const raw of [source.homepage, source.network?.origin, source.account?.cookieUrl, source.account?.loginUrl]) {
+          try {
+            const h = new URL(raw).hostname.toLowerCase();
+            if (h && !derived.includes(h)) derived.push(h);
+          } catch (_) {}
+        }
+        domains = derived;
+      }
+      return url.parse(value, base, domains);
     },
     response(source, response, requested) {
       const target = url.site(source, response.url || requested, requested);
@@ -190,12 +201,34 @@
         !!target && !!origin && target.origin === origin;
     }
 
-    function shouldBrowserFallback(response) {
+    function responseText(response, request) {
+      if (typeof response?.body !== 'string') return '';
+      if (request.responseType !== 'base64') return response.body.slice(0, 65536);
+      try { return atob(response.body.slice(0, 87384)).slice(0, 65536); } catch (_) { return ''; }
+    }
+
+    function firewallBlocked(response, request) {
+      if (Number(response?.status) !== 403) return false;
+      if (response.firewallBlocked === true) return true;
+      const body = responseText(response, request);
+      return /cf-error-details/i.test(body) &&
+        /you have been blocked|why have i been blocked|error(?:\s+code)?[\s:]*10(?:0[69]|20)\b/i.test(body.replace(/<[^>]+>/g, ' '));
+    }
+
+    function challengePage(response, request) {
+      if (response.headers?.['cf-mitigated'] === 'challenge') return true;
+      if (!/text\/html/i.test(response.headers?.['content-type'] || '')) return false;
+      const body = responseText(response, request);
+      return /(?:window\.)?_cf_chl_opt\s*=|\bid\s*=\s*["'](?:challenge-form|cf-challenge-running)["']|<title[^>]*>\s*(?:Just a moment(?:\.{3}|…)?\s*<\/title>|Attention Required!?\s*\|\s*Cloudflare\b)/i.test(body) ||
+        (/cloudflare/i.test(body) && /<title[^>]*>\s*(?:请稍候|請稍候|请稍等|請稍等|しばらくお待ちください|잠시만 기다리세요|Un momento|Einen Moment|Один момент|لحظة واحدة)[\s.…!！]*<\/title>/i.test(body));
+    }
+
+    function shouldBrowserFallback(response, request) {
       const status = Number(response?.status);
       // 403/429 can be request-layer challenges or rate limits that a real
       // browser session may clear. Ordinary 5xx responses are origin-side
       // failures; opening a browser cannot repair them and only adds latency.
-      return status === 403 || status === 429;
+      return status === 403 || status === 429 || (status === 503 && challengePage(response, request));
     }
 
     function shouldRetryInBrowser(error, request) {
@@ -250,6 +283,22 @@
       // 统一采用原生请求优先；可判定的拦截由请求层回退到浏览器。
       // 需要浏览器验证、年龄确认或动态页面的源仍可显式声明 mode: 'browser'。
       o.mode = o.mode || defaults.mode || 'auto';
+      const method = String(o.method).toUpperCase();
+      if ((method === 'GET' || method === 'HEAD') && (o.body != null || o.bodyBase64 != null)) {
+        throw new ParkError(ErrorCode.CONFIG, '请求参数无效');
+      }
+      if (method === 'POST' && o.readOnly === true && typeof o.body === 'string' && o.body.length > 699050) {
+        // Count UTF-8 bytes without materializing a second, percent-encoded body.
+        let bytes = 0;
+        for (const ch of o.body) {
+          const cp = ch.codePointAt(0);
+          bytes += cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+          if (bytes > 2097152) throw new ParkError(ErrorCode.CONFIG, '请求参数无效');
+        }
+      }
+      if (o.mode === 'browser' && o.followRedirects === false) {
+        throw new ParkError(ErrorCode.CONFIG, '浏览器网络不支持禁用重定向');
+      }
       o.origin = o.origin || ((o.mode === 'browser' || o.mode === 'auto') && url.site(source, o.url)?.origin) || defaults.origin || '';
       o.source = source.key;
       if (invocation !== undefined) o.invocation = invocation;
@@ -259,9 +308,17 @@
         const nativeRequest = {...o, mode: o.mode === 'auto' ? 'native' : o.mode};
         try {
           res = await native().request(nativeRequest);
-          if (shouldBrowserFallback(res) && canBrowserFallback(o)) {
-            fallbackAttempted = true;
-            res = await native().request({...o, mode: 'browser'});
+          if (firewallBlocked(res, o)) throw new ParkError(ErrorCode.BLOCKED, '站点拒绝了当前网络的访问，请更换网络或代理后重试', {status: 403, diagnostics: {reason: 'FIREWALL_BLOCKED'}});
+          if (canBrowserFallback(o) && shouldBrowserFallback(res, o)) {
+            try {
+              res = await native().request({...o, mode: 'browser'});
+              fallbackAttempted = true;
+            } catch (fallbackError) {
+              if (fallbackError?.code !== ErrorCode.UNSUPPORTED) {
+                fallbackAttempted = true;
+                throw fallbackError;
+              }
+            }
           }
         } catch (err) {
           rethrowNative(err);
@@ -273,17 +330,20 @@
           fallbackAttempted = true;
           res = await native().request({...o, mode: 'browser'});
         } catch (fallbackError) {
+          if (fallbackError?.code === ErrorCode.UNSUPPORTED) throw err;
           rethrowNative(fallbackError);
         }
       }
       res.headers = res.headers || {};
+      if (firewallBlocked(res, o)) throw new ParkError(ErrorCode.BLOCKED, '站点拒绝了当前网络的访问，请更换网络或代理后重试', {status: 403, diagnostics: {reason: 'FIREWALL_BLOCKED'}});
       // 验证文档不能交给插件当作空列表解析。只有原站的只读请求可以恢复。
       const address = url.site(source, res.url || o.url);
-      const responseType = String(res.headers['content-type'] || '').toLowerCase();
-      const challenge = res.headers['cf-mitigated'] === 'challenge' ||
-        (responseType.includes('text/html') && typeof res.body === 'string' &&
-          /(?:window\.)?_cf_chl_opt\s*=|<form\b[^>]*\bid=["']challenge-form["']/i.test(res.body.slice(0, 65536)));
-      if (address && challenge && ['GET', 'HEAD'].includes(String(o.method).toUpperCase()) && o.body == null && o.bodyBase64 == null) {
+      if (address && res.confirmationRequired) {
+        throw new ParkError(ErrorCode.CONFIRM_REQUIRED, '站点验证暂未完成', {url: address.href, status: res.status});
+      }
+      const challenge = challengePage(res, o);
+      if (address && challenge && ((['GET', 'HEAD'].includes(String(o.method).toUpperCase()) && o.body == null) ||
+        (String(o.method).toUpperCase() === 'POST' && o.readOnly === true && typeof o.body === 'string')) && o.bodyBase64 == null) {
         throw new ParkError(ErrorCode.CONFIRM_REQUIRED, '站点验证暂未完成', {url: address.href, status: res.status});
       }
       res.ok = res.status >= 200 && res.status < 300;
@@ -734,7 +794,9 @@
       subscription: pick(def.subscription ? {hint:def.subscription.hint || '',joinedTargets:typeof def.subscription.targets === 'function',joinedCreators:def.subscription.joinedCreators === true,communities:def.subscription.communities === true,communityHint:def.subscription.communityHint || '',communityExample:def.subscription.communityExample || ''} : null),
       updateSubscriptions: pick(def.updateSubscriptions ? {dimensions:def.updateSubscriptions.dimensions} : null),
       settings: [
-        ...pick(def.settings || []).filter(setting => !['siteUserAgent', 'siteRequestHeaders', 'siteCookieImport'].includes(setting.key)),
+        ...pick(def.settings || []).filter(setting => !['siteUserAgent', 'siteRequestHeaders', 'siteCookieImport'].includes(setting.key))
+          .map(setting => setting.type === 'select' && setting.values === undefined && Array.isArray(setting.options)
+            ? {...setting, values: setting.options} : setting),
         {key: 'siteUserAgent', type: 'text', label: '自定义 User-Agent'},
         {key: 'siteRequestHeaders', type: 'password', label: '自定义请求头（JSON 对象）', secret: true},
         {key: 'siteCookieImport', type: 'password', label: '导入本站 Cookie（name=value; …）', secret: true},
@@ -779,6 +841,9 @@
         liveChat: typeof def.liveChat === 'function' && typeof def.liveChatEvent === 'function',
         reverseSearch: typeof def.reverseSearch === 'function',
         interaction: typeof def.interaction === 'function',
+        favorites: typeof def.favorites === 'function',
+        favoriteFolders: typeof def.favoriteFolders === 'function',
+        favoriteTarget: typeof def.interaction === 'function' && typeof def.favoriteFolders === 'function' && def.favoriteTarget === true,
         related: typeof def.related === 'function',
         searchSuggestions: typeof def.searchSuggestions === 'function',
         filterOptions: typeof def.filterOptions === 'function',

@@ -1,3 +1,4 @@
+import { ownMediaControls } from '../media-session.js';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { StatusMessage } from '@hentai-park/design-system';
 import { chapterIdentityKey } from '@hentai-park/domain-model';
@@ -646,28 +647,25 @@ export function ReaderContent({
   const mediaFailure = useRef(setMediaError);
   mediaFailure.current = setMediaError;
 
-  /* MediaSession lock-screen controls & metadata */
   useEffect(() => {
-    if (!playback || !('mediaSession' in navigator)) return;
-    try {
-      const coverUrl = audioWork.data?.coverAuthorization ? directImageUrl(audioWork.data.coverAuthorization) : undefined;
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: reader.title || reader.workTitle || 'HentaiPark',
-        artist: reader.workTitle || reader.source || '',
-        artwork: coverUrl ? [{ src: coverUrl }] : [],
+    const media = mediaRef.current;
+    if (!playback || !media) return;
+    let release: (() => void) | undefined;
+    const attach = () => {
+      release = ownMediaControls({
+        play: () => void media.play().catch(() => {}),
+        pause: () => media.pause(),
+        seekbackward: () => { media.currentTime = Math.max(0, media.currentTime - 10); },
+        seekforward: () => { media.currentTime += 10; },
       });
-      navigator.mediaSession.setActionHandler('play', () => void mediaRef.current?.play().catch(() => {}));
-      navigator.mediaSession.setActionHandler('pause', () => mediaRef.current?.pause());
-      navigator.mediaSession.setActionHandler('seekbackward', () => {
-        if (mediaRef.current) mediaRef.current.currentTime = Math.max(0, mediaRef.current.currentTime - 10);
-      });
-      navigator.mediaSession.setActionHandler('seekforward', () => {
-        if (mediaRef.current) mediaRef.current.currentTime = mediaRef.current.currentTime + 10;
-      });
-    } catch {
-      /* Optional MediaSession */
-    }
-  }, [playback, reader.title, reader.workTitle, reader.source, audioWork.data?.coverAuthorization]);
+    };
+    if (!media.paused) attach();
+    media.addEventListener('play',attach);
+    return () => {
+      media.removeEventListener('play',attach);
+      release?.();
+    };
+  }, [playback, token, mediaKind]);
 
   /* Direct format-hinted attachment: eliminates blocking HEAD probe when `format` is already known! */
   useEffect(() => {
@@ -990,6 +988,7 @@ export function ReaderPage({
     setSelectedMedia(undefined);
   }, [source, workId, chapterId]);
 
+  const authorEpoch = new URLSearchParams(window.location.search).get('authorEpoch');
   const persist = useCallback(
     (progress: ProgressState) => {
       if (progress.page === undefined) resumePosition.current = progress.position;
@@ -1002,7 +1001,7 @@ export function ReaderPage({
       queue.current = queue.current.catch(() => undefined).then(async () => {
         try {
           const saved = await api.saveHistory(identity.source, identity.workId, identity.chapterId, {
-            ...data,
+            ...data, ...(authorEpoch===null?{}:{authorEpoch}),
             version: progressVersions.current.get(progressKey),
           });
           if (saved.saved) progressVersions.current.set(progressKey, saved.version);
@@ -1019,7 +1018,7 @@ export function ReaderPage({
         }
       });
     },
-    [active, source, workId, chapterId, progressKey, mode, shared.incognito, state.data?.category, state.data?.blocks?.length, state.data?.pages?.length],
+    [active, source, workId, chapterId, progressKey, mode, authorEpoch, shared.incognito, state.data?.category, state.data?.blocks?.length, state.data?.pages?.length],
   );
 
   const pageSave = useRef<{ page: number; save: () => void } | undefined>(undefined);

@@ -22,11 +22,20 @@ fn hash(value: &str) -> String {
 pub fn selection(sources: &[VideoSource], index: usize, episode: &str) -> Result<Value> {
     let chosen = sources.get(index).ok_or(Error::Unavailable)?;
     extension(chosen, false)?;
-    let matches = sources.iter().enumerate().filter(|(_, s)| {
-        s.quality == chosen.quality && s.selection_format == chosen.selection_format && s.label == chosen.label
-    }).collect::<Vec<_>>();
+    let matches = sources
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            s.quality == chosen.quality
+                && s.selection_format == chosen.selection_format
+                && s.label == chosen.label
+        })
+        .collect::<Vec<_>>();
     let origin = chosen.url.origin();
-    let ordinal = matches.iter().position(|(i, _)| *i == index).ok_or(Error::Unavailable)?;
+    let ordinal = matches
+        .iter()
+        .position(|(i, _)| *i == index)
+        .ok_or(Error::Unavailable)?;
     Ok(json!({
         "quality": chosen.quality, "format": chosen.selection_format, "label": chosen.label,
         "address": hash(&format!("{}{}", origin.ascii_serialization(), chosen.url.path())),
@@ -108,7 +117,9 @@ fn io<T>(r: std::io::Result<T>) -> Result<T> {
 }
 pub(crate) fn net(e: park_net::Error) -> Error {
     match e {
-        park_net::Error::Network => Error::Network,
+        park_net::Error::FirewallBlocked => Error::FirewallBlocked,
+        park_net::Error::ConfirmationRequired => Error::ConfirmationRequired,
+        park_net::Error::Dns | park_net::Error::Connection | park_net::Error::Network => Error::Network,
         park_net::Error::Timeout => Error::Timeout,
         park_net::Error::Cancelled => Error::Cancelled,
         park_net::Error::Storage => Error::Storage,
@@ -225,7 +236,21 @@ pub async fn game_file(
     cancel: &CancellationToken,
     progress: Option<GameProgress<'_>>,
 ) -> Result<PathBuf> {
-    direct_file(transport, session, line, dir, "file", cancel, true, None, progress).await
+    direct_file(
+        transport, session, line, dir, "file", cancel, true, None, progress,
+    )
+    .await
+}
+
+enum DirectFailure {
+    Transfer(park_net::Error),
+    Permanent(Error),
+}
+
+impl From<Error> for DirectFailure {
+    fn from(error: Error) -> Self {
+        Self::Permanent(error)
+    }
 }
 
 fn invalidate_resume_journal(path: &Path) -> Result<()> {
@@ -260,6 +285,35 @@ async fn direct_file(
     selection: Option<&Value>,
     progress: Option<GameProgress<'_>>,
 ) -> Result<PathBuf> {
+    let mut retries = crate::read_retry::MediaReadRetries::default();
+    loop {
+        // 每次先关闭上次的文件和响应，再用当前文件长度及校验标记决定是否续传。
+        match direct_attempt(
+            transport, session, line, dir, name, cancel, game, selection, progress,
+        )
+        .await
+        {
+            Ok(path) => return Ok(path),
+            Err(DirectFailure::Permanent(error)) => return Err(error),
+            Err(DirectFailure::Transfer(error)) if game => return Err(net(error)),
+            Err(DirectFailure::Transfer(error)) => {
+                retries.wait(error, cancel).await.map_err(net)?
+            }
+        }
+    }
+}
+
+async fn direct_attempt(
+    transport: &Transport,
+    session: &Session,
+    line: &VideoSource,
+    dir: &Path,
+    name: &str,
+    cancel: &CancellationToken,
+    game: bool,
+    selection: Option<&Value>,
+    progress: Option<GameProgress<'_>>,
+) -> std::result::Result<PathBuf, DirectFailure> {
     let path = file(dir, &format!("{name}.part"))?;
     let journal = format!("{name}.part.json");
     let info = file(dir, &journal)?;
@@ -291,7 +345,7 @@ async fn direct_file(
         if invalid_file_prefix(&prefix) {
             invalidate_resume_journal(&info)?;
             invalidate_resume_journal(&path)?;
-            return Err(Error::Unavailable);
+            return Err(Error::Unavailable.into());
         }
     }
     let mut headers = line.headers.clone();
@@ -318,28 +372,32 @@ async fn direct_file(
         connect_address: None,
         follow_redirects: true,
     };
+    let timeout = Duration::from_secs(if game { 3600 } else { 15 });
     let mut response = transport
         .open_media(
             session,
             &line.domains,
             request,
-            Duration::from_secs(3600),
+            timeout,
             cancel,
             line.session_scope,
         )
         .await
-        .map_err(net)?;
+        .map_err(DirectFailure::Transfer)?;
+    if crate::read_retry::transient_status(response.status) {
+        return Err(DirectFailure::Transfer(park_net::Error::Network));
+    }
     if response
         .headers
         .get(header::CONTENT_ENCODING)
         .is_some_and(|v| v != "identity")
     {
-        return Err(Error::Unavailable);
+        return Err(Error::Unavailable.into());
     }
     let mime = response.headers.get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok()).unwrap_or_default();
-    if invalid_file_mime(mime) {
-        return Err(Error::Unavailable);
+    if (game && response.status.as_u16()!=200) || invalid_file_mime(mime) {
+        return Err(Error::Unavailable.into());
     }
     let current = response
         .headers
@@ -361,7 +419,7 @@ async fn direct_file(
         200 => {
             offset = 0;
             if declared == Some(0) || response.headers.contains_key(header::CONTENT_RANGE) {
-                return Err(Error::Unavailable);
+                return Err(Error::Unavailable.into());
             }
             declared
         }
@@ -376,22 +434,22 @@ async fn direct_file(
                 || end != length
                 || end <= from
             {
-                return Err(Error::Unavailable);
+                return Err(Error::Unavailable.into());
             }
             if offset > 0 && (Some(current.as_str()) != validator
                 || old["length"].as_u64() != Some(length)) {
                 invalidate_resume_journal(&info)?;
                 invalidate_resume_journal(&path)?;
-                return Err(Error::Unavailable);
+                return Err(Error::Unavailable.into());
             }
             Some(length)
         }
         416 if offset > 0 => {
             invalidate_resume_journal(&info)?;
             invalidate_resume_journal(&path)?;
-            return Err(Error::Unavailable);
+            return Err(Error::Unavailable.into());
         }
-        _ => return Err(Error::Unavailable),
+        _ => return Err(Error::Unavailable.into()),
     };
     // Inspect the start of a replacement before discarding a resumable partial.
     let mut first = Vec::new();
@@ -403,7 +461,7 @@ async fn direct_file(
         }
         if first.is_empty() || invalid_file_prefix(&first)
             || length.is_some_and(|n| first.len() as u64 > n) {
-            return Err(Error::Unavailable);
+            return Err(Error::Unavailable.into());
         }
     }
     // Invalidate the old journal before truncating a partial file. A crash must not
@@ -431,17 +489,31 @@ async fn direct_file(
         offset = first.len() as u64;
         if let Some(report) = progress { report(offset, length)?; }
     }
-    while let Some(data) = response.next_chunk().await.map_err(net)? {
+        if !game {
+        response.idle_timeout(timeout);
+    }
+    while let Some(data) = response
+        .next_chunk()
+        .await
+        .map_err(DirectFailure::Transfer)?
+    {
+        if data.is_empty() {
+            continue;
+        }
+        if !game {
+            response.idle_timeout(timeout);
+        }
         offset = offset.checked_add(data.len() as u64).ok_or(Error::Limit)?;
         if length.is_some_and(|n| offset > n) {
-            invalidate_resume_journal(&info)?;
-            invalidate_resume_journal(&path)?;
-            return Err(Error::Unavailable);
+            invalidate_resume_journal(&info)?; invalidate_resume_journal(&path)?; return Err(Error::Unavailable.into());
         }
         io(output.write_all(&data))?;
-        if let Some(report)=progress {
-            if last_report.is_none_or(|at:std::time::Instant|at.elapsed()>=Duration::from_millis(500)){
-                report(offset,length)?;last_report=Some(std::time::Instant::now());
+        if let Some(report) = progress {
+            if last_report
+                .is_none_or(|at: std::time::Instant| at.elapsed() >= Duration::from_millis(500))
+            {
+                report(offset, length)?;
+                last_report = Some(std::time::Instant::now());
             }
         }
     }
@@ -450,7 +522,7 @@ async fn direct_file(
             invalidate_resume_journal(&info)?;
             invalidate_resume_journal(&path)?;
         }
-        return Err(Error::Unavailable);
+                return Err(DirectFailure::Transfer(park_net::Error::Network));
     }
     io(output.sync_all())?;
     drop(output);
@@ -460,7 +532,7 @@ async fn direct_file(
         // A document response is not a valid resumable binary representation.
         io(fs::remove_file(&info))?;
         io(fs::remove_file(&path))?;
-        return Err(Error::Unavailable);
+        return Err(Error::Unavailable.into());
     }
     invalidate_resume_journal(&info)?;
     Ok(path)
@@ -563,7 +635,9 @@ async fn track(
         let path = file(&pieces, &name)?;
         let receipt = io(journal.get(i))?;
         let expected = receipt.as_deref().or_else(|| {
-            old_hashes.and_then(|map| map.get(&i.to_string())).and_then(Value::as_str)
+            old_hashes
+                .and_then(|map| map.get(&i.to_string()))
+                .and_then(Value::as_str)
         });
         let existing = if let Some(expected) = expected {
             fs::metadata(&path)
@@ -647,6 +721,25 @@ pub async fn save(
     selection: Option<&Value>,
     cancel: &CancellationToken,
 ) -> Result<PathBuf> {
+    save_with_browser(
+        progress, transport, session, line, dir, name, playlist, selection, "", None, cancel,
+    )
+    .await
+}
+
+pub async fn save_with_browser(
+    progress: TransferReport<'_>,
+    transport: Arc<Transport>,
+    session: Session,
+    line: VideoSource,
+    dir: &Path,
+    name: &str,
+    playlist: bool,
+    selection: Option<&Value>,
+    source: &str,
+    browser: Option<Arc<dyn crate::BrowserFetcher>>,
+    cancel: &CancellationToken,
+) -> Result<PathBuf> {
     if !line.hls {
         let report = |offset: u64, total: Option<u64>| {
             progress(offset, offset, total.unwrap_or(0), true);
@@ -655,7 +748,7 @@ pub async fn save(
         return direct_file(&transport, &session, &line, dir, name, cancel, false, selection, Some(&report)).await;
     }
     file(dir, name)?;
-    let client = HlsClient::new(transport, session, line)?;
+    let client = HlsClient::new_with_browser(transport, session, line, source.to_owned(), browser)?;
     if let Some(audio) = client.audio_url() {
         let folder = format!("{name}.part.tracks");
         let tracks = subdirectory(dir, &folder)?;

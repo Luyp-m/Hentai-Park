@@ -1,6 +1,7 @@
 package com.hentaipark.hentai_park
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -20,8 +21,12 @@ import org.json.JSONObject
 import uniffi.park_ffi.CopyCatalog
 import uniffi.park_ffi.SiteAccount
 
+// 站点设置允许用 options 作为 values 的别名，两处显示共用同一份选项。
+private fun JSONObject.settingChoices() = (optJSONArray("values") ?: optJSONArray("options")).objects()
+
 @Composable
-internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()->Unit)?=null,promptManaged:Boolean=false,openLogin:Boolean=false,disabled:Boolean=false,leave:()->Unit){
+internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()->Unit)?=null,promptManaged:Boolean=false,
+    openLogin:Boolean=false,disabled:Boolean=false,onSourceChanged:()->Unit={},leave:()->Unit){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var manifest by remember {mutableStateOf<JSONObject?>(null)}
@@ -58,15 +63,20 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
         perform{
             val encoded=if(value is String)JSONObject.quote(value) else value.toString()
             val result=sourceCall(context,prefs.proxy){s,r->
-                if(disabled) s.setPluginOption(source,key,encoded,r) else s.setSourceOption(source,key,encoded,r)
+                (if(disabled) s.setPluginOption(source,key,encoded,r) else s.setSourceOption(source,key,encoded,r))
+                    .also { HomeSnapshots.invalidate(context, source) }
             }
+            onSourceChanged()
             options=JSONObject(result)
         }
     }
     fun changeManaged(enabled:Boolean){
         confirmManaged=false
         perform {
-            try { sourceCall(context,prefs.proxy){s,r->s.setManagedAccount(source,enabled,r)} }
+            try {
+                sourceCall(context,prefs.proxy){s,r->s.setManagedAccount(source,enabled,r); HomeSnapshots.invalidate(context, source)}
+                onSourceChanged()
+            }
             finally { refreshAccount() }
         }
     }
@@ -111,69 +121,85 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
     DisposableEffect(copy){onDispose{copy.close()}}
     fun label(s:String)=copy.text(s,emptyMap())
     BackHandler(onBack=leave)
-    Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement=Arrangement.spacedBy(8.dp)){
-        TextButton(onClick=leave){Text(prefs.tr("返回"))}
-        Text(manifest?.optString("name") ?: source,style=MaterialTheme.typography.headlineSmall)
+    SettingsScrollPage(prefs, manifest?.optString("name") ?: source, leave) {
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let{Failure(it,prefs::tr){if(!busy)retry++}}
         manifest?.let { site->
             val homepage=site.optString("homepage")
             if(runCatching {allowedSiteDocument(java.net.URI(homepage),site)}.getOrDefault(false)) {
-                TextButton(enabled=!busy,onClick={
-                    try { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(homepage))) }
-                    catch (_:android.content.ActivityNotFoundException) { error="无法打开原站，请稍后重试" }
-                    catch (_:SecurityException) { error="无法打开原站，请稍后重试" }
-                }) { Text(prefs.tr("打开原站")) }
-                if(!disabled) TextButton(enabled=!busy,onClick={webLogin=false;document=homepage}){Text(prefs.tr("站点主页"))}
-                if(!disabled && site.optJSONObject("account")==null) TextButton(onClick={
-                    try{context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(homepage)))}
-                    catch(_:android.content.ActivityNotFoundException){error="无法打开链接"}
-                }){Text(prefs.tr("登录"))}
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ParkTool(prefs.tr("打开原站"), R.drawable.open_external, !busy) {
+                        try { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(homepage))) }
+                        catch (_:android.content.ActivityNotFoundException) { error="无法打开原站，请稍后重试" }
+                        catch (_:SecurityException) { error="无法打开原站，请稍后重试" }
+                    }
+                    if (!disabled) ParkTool(prefs.tr("站点主页"), R.drawable.nav_discovery, !busy) {
+                        webLogin = false
+                        document = homepage
+                    }
+                    if (!disabled && site.optJSONObject("account") == null) ParkTool(prefs.tr("登录"), R.drawable.nav_account) {
+                        try{context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(homepage)))}
+                        catch(_:android.content.ActivityNotFoundException){error="无法打开链接"}
+                    }
+                }
             }
         }
         if(!disabled) manifest?.optJSONObject("account")?.let{account->
-            Text(prefs.tr("站点账号"),style=MaterialTheme.typography.titleMedium)
             val fields=account.optJSONArray("fields").objects()
             val signed=state?.loggedIn==true
-            if(signed){
-                Text(state?.name?.takeIf{it.isNotBlank()} ?: prefs.tr("已登录"))
-                OutlinedButton(enabled=!busy,onClick={perform{
-                    sourceCall(context,prefs.proxy){s,r->s.signOut(source,r)}
-                    state=null
-                    refreshAccount()
-                }}){Text(prefs.tr("退出"))}
-            }else if(managedActive){
-                Text(prefs.tr("专用账号尚未就绪。重试会继续使用已保存的账号，不会重复创建。"))
-                Button(enabled=!busy,onClick={changeManaged(true)}) {
-                    Text(prefs.tr(if(busy) "正在准备专用账号…" else "重试专用账号"))
+            if (signed || managedActive || fields.isNotEmpty() || account.optString("loginUrl").isNotBlank()) {
+                SettingsGroup(prefs.tr("站点账号")) {
+                    SettingsInset {
+                        if(signed){
+                            Text(state?.name?.takeIf{it.isNotBlank()} ?: prefs.tr("已登录"))
+                            OutlinedButton(enabled=!busy,onClick={perform{
+                                sourceCall(context,prefs.proxy){s,r->s.signOut(source,r); HomeSnapshots.invalidate(context, source)}
+                                onSourceChanged()
+                                state=null
+                                refreshAccount()
+                            }}){Text(prefs.tr("退出"))}
+                        }else if(managedActive){
+                            Text(prefs.tr("专用账号尚未就绪。重试会继续使用已保存的账号，不会重复创建。"))
+                            Button(enabled=!busy,onClick={changeManaged(true)}) {
+                                Text(prefs.tr(if(busy) "正在准备专用账号…" else "重试专用账号"))
+                            }
+                        }else if(fields.isNotEmpty() || account.optString("loginUrl").isNotBlank()){
+                            val loginUrl=account.optString("loginUrl")
+                            Text(prefs.tr("登录信息会发送给原站，登录会话会保存在本机。"))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if(loginUrl.isNotBlank()) ParkTool(prefs.tr("网页登录"), R.drawable.settings_network, !busy) {
+                                    webLogin=true
+                                    document=loginUrl
+                                }
+                                if(fields.isNotEmpty()) ParkTool(prefs.tr("登录"), R.drawable.nav_account, !busy) { signing = true }
+                            }
+                        }
+                    }
                 }
-            }else if(fields.isNotEmpty() || account.optString("loginUrl").isNotBlank()){
-                val loginUrl=account.optString("loginUrl")
-                if(loginUrl.isNotBlank()) OutlinedButton(enabled=!busy,onClick={webLogin=true;document=loginUrl}){Text(prefs.tr("网页登录"))}
-                if(fields.isNotEmpty()) OutlinedButton(enabled=!busy,onClick={signing=true}){Text(prefs.tr("登录"))}
             }
         }
         val specs=manifest?.optJSONArray("settings").objects()
         val values=options.optJSONObject("values") ?: JSONObject()
-        if(specs.isNotEmpty())Text(prefs.tr("站点设置"),style=MaterialTheme.typography.titleMedium)
-        for(spec in specs){
-            val key=spec.getString("key")
-            val title=label(spec.optString("label",key))
-            val value=values.opt(key) ?: spec.opt("default")
-            val managed=key=="managedAccount" && manifest?.optJSONObject("account")?.optBoolean("managedAccount")==true
-            val type=spec.optString("type","text")
-            if(type=="switch"){
-                ListItem(headlineContent={Text(title)},trailingContent={Switch(checked=value==true,enabled=!busy && (!managed || !disabled),onCheckedChange={
-                    if(!managed) save(key,it) else if(it) confirmManaged=true else changeManaged(false)
-                })})
-            }else{
-                val current=when{
-                    type=="password" || spec.optBoolean("secret")->if(key in options.optJSONArray("configured").strings()) "••••••" else prefs.tr("未设置")
-                    type=="select"->spec.optJSONArray("values").objects().find{it.opt("value")==value}?.optString("label")?.let(::label).orEmpty()
-                    else->value?.takeUnless{it==JSONObject.NULL}?.toString().orEmpty()
+        if (specs.isNotEmpty()) SettingsGroup(prefs.tr("站点设置")) {
+            specs.forEachIndexed { index, spec ->
+                if (index > 0) SettingsDivider()
+                val key=spec.getString("key")
+                val title=label(spec.optString("label",key))
+                val value=values.opt(key) ?: spec.opt("default")
+                val managed=key=="managedAccount" && manifest?.optJSONObject("account")?.optBoolean("managedAccount")==true
+                val type=spec.optString("type","text")
+                if(type=="switch"){
+                    SettingsSwitch(title, value == true, !busy && (!managed || !disabled)) {
+                        if(!managed) save(key,it) else if(it) confirmManaged=true else changeManaged(false)
+                    }
+                }else{
+                    val current=when{
+                        type=="password" || spec.optBoolean("secret")->if(key in options.optJSONArray("configured").strings()) "••••••" else prefs.tr("未设置")
+                        type=="select"->spec.settingChoices().find{it.opt("value")==value}?.optString("label")?.let(::label).orEmpty()
+                        else->value?.takeUnless{it==JSONObject.NULL}?.toString().orEmpty()
+                    }
+                    SettingAction(title, current.takeIf(String::isNotBlank), !busy) { edit = spec }
                 }
-                OutlinedButton(enabled=!busy,onClick={edit=spec}){Text(listOf(title,current).filter{it.isNotBlank()}.joinToString(" · "))}
             }
         }
         PluginMaintenance(source,prefs,leave){retry++}
@@ -185,7 +211,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
         val choices=spec.optString("type")=="select"
         AlertDialog(onDismissRequest={edit=null},title={Text(label(spec.optString("label",key)))},text={
             if(choices)Column(Modifier.verticalScroll(rememberScrollState())){
-                for(choice in spec.optJSONArray("values").objects())
+                for(choice in spec.settingChoices())
                     TextButton(onClick={save(key,choice.get("value"))}){Text(label(choice.optString("label",choice.optString("value"))))}
             }else OptionField(draft,{draft=it},label(spec.optString("label",key)),secret)
         },confirmButton={if(!choices)TextButton(onClick={save(key,draft)}){Text(prefs.tr("保存"))}},
@@ -205,7 +231,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
         fun submit() {
             val submitted=input.toMap();input.clear();signing=false
             perform{
-                state=sourceCall(context,prefs.proxy){s,r->s.signIn(source,submitted,r)}
+                state=sourceCall(context,prefs.proxy){s,r->s.signIn(source,submitted,r).also { HomeSnapshots.invalidate(context, source) }}
                 if(state?.loggedIn==true)onSignedIn?.invoke()
             }
         }
@@ -215,6 +241,7 @@ internal fun SourceOptions(source:String,prefs:ReaderPreferences,onSignedIn:(()-
         }
         AlertDialog(onDismissRequest=dismissLogin,title={Text(label(account.optString("title").ifBlank{"登录"}))},text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text(prefs.tr("登录信息会发送给原站，登录会话会保存在本机。"))
                 account.optString("hint").takeIf{it.isNotBlank()}?.let{Text(label(it))}
                 TextButton(onClick={
                     try {

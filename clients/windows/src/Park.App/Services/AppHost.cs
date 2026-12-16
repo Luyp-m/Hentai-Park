@@ -19,6 +19,7 @@ public sealed class AppHost
 
     public ParkDatabase Database { get; private set; } = null!;
     public LibraryStore Library { get; private set; } = null!;
+    public Park.Native.LiveCaptureManager LiveCaptures {get;}=new();
     public BackupService Backups { get; private set; } = null!;
     public DownloadCoordinator Downloads { get; private set; } = null!;
     public SourceCookieStore Cookies { get; private set; } = null!;
@@ -27,6 +28,8 @@ public sealed class AppHost
     public WebViewJsEngine JsEngine { get; private set; } = null!;
     public SourceManager Sources { get; private set; } = null!;
     public SubscriptionChecks Subscriptions { get; private set; } = null!;
+    public WindowsNotifications Notifications { get; private set; } = null!;
+    public TavernModelService TavernModels { get; private set; } = null!;
     public DesktopShutdown Shutdown { get; private set; } = null!;
 
     public BlockRuleEngine CurrentBlockEngine { get; private set; } = new([]);
@@ -38,6 +41,8 @@ public sealed class AppHost
         if (_initialized) return;
         AppPaths.EnsureDirectories();
 
+        // 必须在核心重放备份事务与读取站点文件前交付当前用户的密钥。
+        await Park.Engine.Security.SecretVault.InitializeStorageAsync();
         Database = new ParkDatabase();
         await Database.InitializeAsync();
         await AppLog.Instance.InitializeAsync();
@@ -60,7 +65,6 @@ public sealed class AppHost
         await Cookies.LoadAllAsync();
 
         Http = new ParkHttpService(Cookies);
-        Images = new ImagePipeline(Http);
 
         JsEngine = new WebViewJsEngine(
             Http,
@@ -68,23 +72,32 @@ public sealed class AppHost
             onPersist: (key, storeObj, flush) => Sources.HandleRuntimePersistAsync(key, storeObj, flush));
 
         Sources = new SourceManager(JsEngine, Http, Cookies);
+        // 图片默认请求头和解密参数只存在于插件真实清单，静态站点索引不包含这些字段。
+        Images = new ImagePipeline(Http, Sources.ReadImageManifestAsync);
+        Images.BrowserImage = (source, uri, headers, ct) =>
+            JsEngine.ReadBrowserImageAsync(source, uri, headers, Sources.HostWindowHandle, ct);
         await Sources.InitializeAsync();
+        Notifications = new WindowsNotifications();
+        TavernModels = new TavernModelService();
         Subscriptions = new SubscriptionChecks(Database, Sources);
+        Subscriptions.ExplicitChanged += Notifications.ShowSubscriptionUpdate;
         Subscriptions.Start();
         Backups = new BackupService(Library,Sources.BackupRegistry,
             async () => {
+                await LiveCaptures.SuspendAsync();
                 await Subscriptions.StopAsync();
                 await JsEngine.SuspendAsync();
                 await Sources.WaitForWritesAsync();
             }, () => {
                 JsEngine.Resume();
+                LiveCaptures.Resume();
                 Subscriptions.Start();
             },async () => {
                 await Cookies.LoadAllAsync();
                 await Sources.ReloadStateAsync();
                 L.SetLocale(AppSettings.Instance.Language);
                 RebuildBlockEngine();
-            });
+            },Sources.WaitForWritesAsync);
 
         Downloads.ExecuteAdapter = ExecuteComicDownloadAsync;
         Downloads.ResolveGame = async (key, token) =>
@@ -97,6 +110,7 @@ public sealed class AppHost
         Shutdown = new DesktopShutdown(
             prepare: async () =>
             {
+                await LiveCaptures.SuspendAsync();
                 await Downloads.SuspendAllAsync();
                 await Backups.SuspendAsync();
                 await Subscriptions.StopAsync();
@@ -111,6 +125,8 @@ public sealed class AppHost
             stop: async () =>
             {
                 await JsEngine.DisposeAsync();
+                Notifications.Dispose();
+                TavernModels.Dispose();
                 Downloads.CloseGameStore();
                 Http.Dispose();
                 await Database.DisposeAsync();
@@ -119,6 +135,7 @@ public sealed class AppHost
             {
                 JsEngine.Resume();
                 Subscriptions.Start();
+                LiveCaptures.Resume();
                 Backups.Resume();
                 Downloads.ResumeAll();
                 return Task.CompletedTask;
@@ -164,7 +181,8 @@ public sealed class AppHost
             await sem.WaitAsync(linkedCts.Token);
             try
             {
-                var bytes = await Images.FetchComicPageAsync(src, page, linkedCts.Token);
+                var bytes = await Images.FetchComicPageAsync(src, page, linkedCts.Token,
+                    (retry, token) => Sources.ResolveComicPageAsync(task.Work.Source, task.Work.Id, task.ChapterId, page, retry, token));
                 await AppPaths.WriteFileAtomicAsync(PagePath(page), bytes, linkedCts.Token);
                 task.MarkUnitCompleted();
                 Downloads.NotifyProgress();

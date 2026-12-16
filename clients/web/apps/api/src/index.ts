@@ -1,6 +1,17 @@
+// 组装实例 API。读取失败经错误处理器或逐站状态返回，验证标识只在响应边界按会话签发。
+import {
+  // 根据文件头区分加密归档和旧格式。
+  encryptedBackup,
+  // 导出时在服务端加密，防止明文凭据进入下载响应。
+  sealBackup,
+  // 预览与正式恢复走同一个认证解密入口。
+  openBackup,
+} from './backup-encryption.js';
+// 待恢复的站点账号和配置与宿主文件共享卷外密钥，按字段及站点隔离。
+import {volumeKey} from './data-key.js';
 import {readdir,readFile,stat} from 'node:fs/promises';
 import {Maintenance} from './maintenance.js';
-import {validatePreferences,preferenceDefaults} from '@hentai-park/domain-model';
+import {validatePreferences,preferenceDefaults,keywordHistoryBuckets,domainOrder} from '@hentai-park/domain-model';
 import {stableContentUrl} from './content-model.js';
 import {registerReverseHistoryRoutes} from './reverse-history.js';
 import {SourceLogins,registerSourceLoginRoutes} from './source-login.js';
@@ -24,6 +35,7 @@ import { WebDaemon } from './daemon.js';
 import { AppDatabase, listedChapter } from './database.js';
 import { MediaProxy } from './media.js';
 import type { SourceCatalog } from './catalog.js';
+import {registerAuthorPlaylists} from './author-playlists.js';
 import { exportBackup, importBackup, previewBackupImport, preparePrivateBackup, encodeParkbak, normalizeIncomingBackup } from './backup.js';
 import { DiagnosticsLogger } from './diagnostics-log.js';
 export { DiagnosticsLogger } from './diagnostics-log.js';
@@ -230,6 +242,8 @@ export interface ApiOptions extends SessionOptions {
     sessionMode?: 'local' | 'server';
     workerStatus?: () => unknown;
     subscriptionIntervalMs?:()=>number;
+    // 只为本次明确点击的目标及版本放行手动检查。
+    requestSubscriptionCheck?:(id:string,version:number)=>void;
     catalog?: SourceCatalog; sourceOperations?: SourceOperations; events?: EventEmitter; runtimeDiagnostics?: () => unknown; notifyControl?: (taskId: string) => void; diagnosticsLogger?: DiagnosticsLogger;
 }
 export function buildApp(db = new AppDatabase(), media = new MediaProxy(), options: ApiOptions = {}): FastifyInstance {
@@ -275,7 +289,8 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
       const sid=sessions.id(request);
       return works.map(work=>{const src=String(work.source),id=String(work.workId??work.id),key=`${src}\0${id}`;return {...(catalog?catalog.presentWork(work,sid):{...work,cover:undefined}),unreadCount:unreadMap.get(key)??null,downloaded:downloadedSet.has(key)};});
     };
-    const isBlocked=(work:Row)=>isWorkBlocked(work,{blockedWords:readSetting('blockedWords'),blockedAuthors:readSetting('blockedAuthors'),blockedWorks:readSetting('blockedWorks'),hidePreviews:readSetting('hidePreviews'),blockedTagAliases:readSetting('blockedTagAliases'),blockPresets:readSetting('blockPresets'),blockedAuthorWorks:readSetting('blockedAuthorWorks')});
+    const blockPreferences=()=>({blockedWords:readSetting('blockedWords'),blockedAuthors:readSetting('blockedAuthors'),blockedWorks:readSetting('blockedWorks'),hidePreviews:readSetting('hidePreviews'),blockedTagAliases:readSetting('blockedTagAliases'),blockPresets:readSetting('blockPresets'),blockedAuthorWorks:readSetting('blockedAuthorWorks')});
+    const isBlocked=(work:Row)=>isWorkBlocked(work,blockPreferences());
     const visible=(items:Row[])=>items.map(item=>({...item,blocked:isBlocked(item)}));
     const catalog = options.catalog;if(catalog)app.addHook('onClose',()=>catalog.close());if(catalog?.webPlayers)registerWebPlayerRoutes(app,catalog.webPlayers,sessions);
     const validateSubscription=(source:string,dimension:string)=>{ensureSource(db,source);if(catalog){const manifest=catalog.manifest(source);if(!manifest.capabilities?.subscriptionUpdates)throw new HttpError(422,'UNSUPPORTED','Source does not support update subscriptions','source');if(!manifest.updateSubscriptions?.dimensions?.some(value=>value.key===dimension))throw bad('dimension is not declared by source');}}; catalog?.syncRegistry();
@@ -283,7 +298,24 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
     const cancellations = new WeakMap<FastifyRequest, AbortController>();
     app.addHook('onRequest', async (request, reply) => { const controller = new AbortController(); cancellations.set(request,controller); request.raw.once('aborted', () => controller.abort()); reply.raw.once('close',()=>controller.abort()); });
     const signal = (request: FastifyRequest) => cancellations.get(request)?.signal;
-    if(options.sourceOperations){logins=new SourceLogins(options.sourceOperations.host,undefined,{executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,onChanged:async(source,phase)=>{media.revokeSource(source);await catalog?.revokeSource(source);await special?.revokeSource(source);chats?.revokeSource(source);if(phase==='after')appendEvent(db,'account.updated','account',source,{source,operation:'sources.login-browser'});}});registerSourceLoginRoutes(app,logins,{sessionId:request=>sessions.id(request),restorePrivate:source=>catalog?.restorePrivate(source)??Promise.resolve()});}
+    if (options.sourceOperations) {
+      logins = new SourceLogins(options.sourceOperations.host, undefined, {
+        executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH,
+        adultConfirmed: () => readSetting('ageConfirmed') === true,
+        onChanged: async (source, phase, verification) => {
+          media.revokeSource(source);
+          await catalog?.revokeSource(source, verification);
+          await special?.revokeSource(source);
+          chats?.revokeSource(source);
+          if (phase === 'after') {
+            const operation = verification ? 'sources.verify-browser' : 'sources.login-browser';
+            appendEvent(db, 'account.updated', 'account', source, { source, operation });
+          }
+        },
+      });
+      registerSourceLoginRoutes(app, logins, { sessionId: request => sessions.id(request),
+        restorePrivate: source => catalog?.restorePrivate(source) ?? Promise.resolve() });
+    }
     if(catalog){chats=new LiveChats(catalog);registerLiveChatRoutes(app,chats,{sessionId:request=>sessions.id(request),valid:request=>sessions.valid(request)});registerContentRoutes(app,catalog,{sessionId:request=>sessions.id(request),signal,media,isBlocked});special=registerSpecialRoutes(app,catalog,db.db,{daemon,sessionId:request=>sessions.id(request),signal,dataDirectory,allowLoopbackAi:sessions.mode==='local'||process.env.WEB_ALLOW_LOCAL_AI==='true'});}
     const pendingWrites = new Map<string,Promise<unknown>>();
     const sourceWrite = async (request:FastifyRequest,reply:FastifyReply,operation:string,body:Row,source:string,action:()=>Promise<Row>) => {
@@ -320,21 +352,43 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
         reply.header('content-security-policy', "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
     });
     app.addHook('onSend', async (request, reply, payload) => {reply.header('cross-origin-resource-policy','same-origin').header('x-content-type-options','nosniff').header('referrer-policy','no-referrer').header('x-frame-options','DENY').header('x-request-id',request.id);return payload;});
-    app.setErrorHandler((error:Error&{statusCode?:number;code?:string;publicError?:boolean;retryable?:boolean;causeCategory?:string;details?:unknown},request,reply)=>{
+    // 缓存的搜索结果可能由另一个会话读取，验证标识必须在发送响应时按接收方生成。
+    const searchStatuses = (rows: Row[], request: FastifyRequest) => rows.map(row => {
+      if (row.status !== 'error' || !logins) return row;
+      const verificationId = logins.offer(row, sessions.id(request));
+      return verificationId ? { ...row, details: { ...(row.details as Row), verificationId } } : row;
+    });
+    app.setErrorHandler((error:Error&{failedSources?:Row[];statusCode?:number;code?:string;publicError?:boolean;retryable?:boolean;causeCategory?:string;details?:unknown},request,reply)=>{
       const publicInfo=error as {statusCode?:number;retryable?:boolean;causeCategory?:string;details?:unknown};const sqliteConflict=/UNIQUE constraint failed|constraint failed/i.test(error.message),mapped=toPluginError(error),host=error instanceof HostError;
       const known=error instanceof HttpError||error.publicError===true||host;
       const lowLevel=!known&&['NETWORK','TIMEOUT','CANCELLED'].includes(mapped.code);
       const hostStatus:Record<string,number>={NETWORK:502,HTTP:502,AUTH:401,LOGIN_REQUIRED:401,VERIFICATION_REQUIRED:409,UNSUPPORTED:422,PARSE:502,TIMEOUT:504,CANCELLED:499,RATE_LIMITED:429,INCOMPATIBLE:422,INVALID_MANIFEST:422,CLOUDFLARE:409,BLOCKED:403,CONFIG:409,NOT_FOUND:404};
       const status=error instanceof HttpError?error.statusCode:sqliteConflict?409:host?hostStatus[error.code]??502:lowLevel?hostStatus[mapped.code]:publicInfo.statusCode??500;
       const codes:Record<number,string>={400:'BAD_REQUEST',413:'BAD_REQUEST',414:'BAD_REQUEST',415:'BAD_REQUEST',401:'AUTH',403:'BLOCKED',404:'NOT_FOUND',409:'CONFLICT',423:'APP_LOCKED',429:'RATE_LIMITED',499:'CANCELLED',502:'NETWORK',503:'SOURCE_HOST_UNAVAILABLE'};
+      const search = request.routeOptions.url === '/api/v1/search';
+      if (search) {
+        codes[502] = 'HTTP';
+        codes[408] = codes[504] = 'TIMEOUT';
+      }
       const code=lowLevel?mapped.code:known?error.code??codes[status]??'INTERNAL_ERROR':sqliteConflict?'CONFLICT':codes[status]??'INTERNAL_ERROR';
-      const details=lowLevel||host&&['NETWORK','TIMEOUT','CANCELLED'].includes(mapped.code)?mapped.details:error.details;
+      let details=lowLevel||host&&['NETWORK','TIMEOUT','CANCELLED'].includes(mapped.code)?mapped.details:error.details;
+      // 只给前台公开读取签发验证入口。普通确认、写操作及后台任务不接收验证地址。
+      const route = request.routeOptions.url;
+      if (search && error.failedSources) {
+        details = { ...(details as Row), sources: searchStatuses(error.failedSources, request) };
+      } else if (logins && ['CLOUDFLARE','VERIFICATION_REQUIRED','CONFIRM_REQUIRED'].includes(code) &&
+          (search || route === '/api/v1/works' || route === '/api/v1/works/:source/:workId' ||
+           route === '/api/v1/works/:source/:workId/chapters')) {
+        const verificationId = logins.offer(error, sessions.id(request));
+        if (verificationId) details = { ...(details as Row), verificationId };
+      }
       if(status>=500||host&&code!=='CANCELLED'){
         const p=request.params as Record<string,unknown>|undefined;
         const isUpstream=host||lowLevel||publicInfo.causeCategory==='source'||publicInfo.causeCategory==='network';
-        const candidate = p?.source ?? p?.key;
+        // 聚合分组请求通过正文指定站点。只允许已注册的单站键进入日志，不记录搜索词和筛选条件。
+        const candidate = search ? (request.body as Row | undefined)?.source : p?.source ?? p?.key;
         let source: string | undefined;
-        if (typeof candidate === 'string') {
+        if (isSourceKey(candidate)) {
           try { if (db.db.prepare('SELECT 1 FROM source_registry WHERE source=?').get(candidate)) source = candidate; }
           catch { /* 数据库错误仍由原请求处理，诊断可以省略站点。 */ }
         }
@@ -344,30 +398,34 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
     });
     app.get('/health', async (request,reply) => {db.db.prepare('SELECT 1').get();const worker=options.workerStatus?.()??'unknown';const ok=worker==='ready';if(!ok)reply.code(503);return {ok,requestId:request.id,database:'ready',worker};});
     app.register(async (router) => {
+        if(catalog)registerAuthorPlaylists(router,db.db,catalog,signal,readSetting,()=>{const prefs=blockPreferences();return row=>isWorkBlocked(row,prefs);});
         registerTranslationRoutes(router,db.db,signal);registerReverseHistoryRoutes(router,{db:db.db,incognito:()=>readSetting('incognito')===true,signal});
         registerDataRoutes(router,{daemon,db:db.db,downloadDir:options.downloadDir??join(dataDirectory,'downloads')});
-        async function snapshotSourceSettings(){let settingsSnapshots:Record<string,{settings:Row;updatedAt:string}>|undefined;if(options.sourceOperations){settingsSnapshots={};for(const row of db.db.prepare('SELECT source,settings_json,updated_at FROM source_settings').all())settingsSnapshots[String(row.source)]={settings:JSON.parse(String(row.settings_json)),updatedAt:String(row.updated_at)};for(const row of db.db.prepare('SELECT source,account_json,updated_at FROM source_accounts').all()){const state=JSON.parse(String(row.account_json));if(state.settings&&(!settingsSnapshots[String(row.source)]||String(row.updated_at)>=settingsSnapshots[String(row.source)]!.updatedAt))settingsSnapshots[String(row.source)]={settings:state.settings,updatedAt:String(row.updated_at)};}for(const record of options.sourceOperations.host.registry.list()){const current=await options.sourceOperations.host.getSettings(record.source),pending=settingsSnapshots[record.source];if(!pending||current.version>0&&current.updatedAt>pending.updatedAt)settingsSnapshots[record.source]={settings:current.settings,updatedAt:current.updatedAt};}}return settingsSnapshots;}
+        async function snapshotSourceSettings(){let settingsSnapshots:Record<string,{settings:Row;updatedAt:string}>|undefined;if(options.sourceOperations){settingsSnapshots={};for(const row of db.db.prepare('SELECT source,settings_json,updated_at FROM source_settings').all())settingsSnapshots[String(row.source)]={settings:JSON.parse(volumeKey(db.db).open('settings_json:'+row.source,String(row.settings_json))),updatedAt:String(row.updated_at)};for(const row of db.db.prepare('SELECT source,account_json,updated_at FROM source_accounts').all()){const state=JSON.parse(volumeKey(db.db).open('account_json:'+row.source,String(row.account_json)));if(state.settings&&(!settingsSnapshots[String(row.source)]||String(row.updated_at)>=settingsSnapshots[String(row.source)]!.updatedAt))settingsSnapshots[String(row.source)]={settings:state.settings,updatedAt:String(row.updated_at)};}for(const record of options.sourceOperations.host.registry.list()){const current=await options.sourceOperations.host.getSettings(record.source),pending=settingsSnapshots[record.source];if(!pending||current.version>0&&current.updatedAt>pending.updatedAt)settingsSnapshots[record.source]={settings:current.settings,updatedAt:current.updatedAt};}}return settingsSnapshots;}
         if(options.sourceOperations){const packages=new SourcePackages(options.sourceOperations.host,join(dataDirectory,'plugin-management'));registerSourceManagementRoutes(router,options.sourceOperations,{restorePrivate:source=>catalog?.restorePrivate(source)??Promise.resolve(),signal,write:sourceWrite,packages});if(options.dataDirectory&&catalog){const maintenance=new Maintenance(db.db,dataDirectory,signal=>catalog.checkLibraryUpdates(signal),signal=>packages.checkOfficial(signal),options.notifyControl,async()=>exportBackup(db.db,undefined,undefined,await snapshotSourceSettings()));app.addHook('onReady',async()=>maintenance.start());app.addHook('preClose',()=>maintenance.stop());}}
-        router.get('/maintenance/backups',async()=>{const names=await readdir(join(dataDirectory,'automatic-backups')).catch(()=>[]);return {items:names.filter(name=>/^backup-\d+-[a-f0-9-]+\.json$/.test(name)).sort().reverse()};});
-        router.get('/maintenance/backups/:name',async(request,reply)=>{const name=String((request.params as Query).name);if(!/^backup-\d+-[a-f0-9-]+\.json$/.test(name))throw bad('Invalid backup');const body=await readFile(join(dataDirectory,'automatic-backups',name)).catch(()=>{throw notFound('Backup not found');});return reply.type('application/json').header('content-disposition','attachment; filename="'+name+'"').send(body);});
+        router.get('/maintenance/backups',async()=>{const names=await readdir(join(dataDirectory,'automatic-backups')).catch(()=>[]);return {items:names.filter(name=>/^backup-\d+-[a-f0-9-]+\.(?:json|hpenc)$/.test(name)).sort().reverse()};});
+        router.get('/maintenance/backups/:name',async(request,reply)=>{const name=String((request.params as Query).name);if(!/^backup-\d+-[a-f0-9-]+\.(?:json|hpenc)$/.test(name))throw bad('Invalid backup');const body=await readFile(join(dataDirectory,'automatic-backups',name)).catch(()=>{throw notFound('Backup not found');});return reply.type(name.endsWith('.hpenc')?'application/octet-stream':'application/json').header('cache-control','no-store').header('content-disposition','attachment; filename="'+name+'"').send(body);});
         router.get('/maintenance',async()=>({backup:readSetting('maintenanceBackup'),library:readSetting('maintenanceLibrary'),sources:readSetting('maintenanceSource')}));
         router.get('/maintenance/storage',async()=>{
           const backups=await readdir(join(dataDirectory,'automatic-backups')).catch(()=>[]);
-          let backupBytes=0;for(const name of backups.filter(value=>/^backup-\d+-[a-f0-9-]+\.json$/.test(value))){backupBytes+=Number((await stat(join(dataDirectory,'automatic-backups',name)).catch(()=>({size:0}))).size??0);}
+          let backupBytes=0;for(const name of backups.filter(value=>/^backup-\d+-[a-f0-9-]+\.(?:json|hpenc)$/.test(value))){backupBytes+=Number((await stat(join(dataDirectory,'automatic-backups',name)).catch(()=>({size:0}))).size??0);}
           const databaseBytes=Number((await stat(db.path).catch(()=>({size:0}))).size??0);
           const downloadBytes=Number((db.db.prepare("SELECT COALESCE(SUM(bytes),0) AS value FROM download_files WHERE status='completed'").get() as Row).value??0);
-          return {databaseBytes,downloadBytes,backupBytes,backupCount:backups.filter(value=>/^backup-\d+-[a-f0-9-]+\.json$/.test(value)).length};
+          return {databaseBytes,downloadBytes,backupBytes,backupCount:backups.filter(value=>/^backup-\d+-[a-f0-9-]+\.(?:json|hpenc)$/.test(value)).length};
         });
         router.post('/maintenance/delete-read-downloads',async(request,reply)=>{const body=bodyObject(request.body);return idempotent(db,request,reply,'maintenance.delete-read-downloads',body,{},()=>{const rows=db.db.prepare("SELECT t.task_id,t.resource_key,t.status FROM download_tasks t JOIN chapters c USING(source,work_id,chapter_id) JOIN works w USING(source,work_id) WHERE t.source NOT IN ('_local','local') AND w.media_kind='comic' AND c.read_state='read' AND t.status='completed'").all() as Row[];const now=new Date().toISOString();for(const row of rows){const taskId=String(row.task_id),resourceKey=String(row.resource_key),intentId=randomUUID();db.db.prepare('INSERT OR IGNORE INTO deletion_intents(intent_id,resource_key,task_id,status,requested_at) VALUES(?,?,?,?,?)').run(intentId,resourceKey,taskId,'pending',now);db.db.prepare("UPDATE download_tasks SET status='cancelling',updated_at=?,version=version+1 WHERE task_id=? AND status='completed'").run(now,taskId);options.notifyControl?.(taskId);appendEvent(db,'download.statusChanged','download',taskId,{taskId,resourceKey,status:'cancelling',deletionIntentId:intentId});}return {count:rows.length,requestId:request.id};});});
         router.get('/discovery',async request=>{if(!catalog)throw unavailable('source host unavailable');const query=queryObject(request),source=query.source===undefined?undefined:sourceKey(query.source),categories=categoryScope(query),forceRefresh=query.refresh==='true';const {limit}=pageArgs(request),result=await catalog.discovery(source,signal(request),undefined,categories,forceRefresh);if(!result.items.length&&result.sources.length&&result.sources.every(value=>value.status==='error')){const error=toPluginError(result.sources[0]),status:Record<string,number>={AUTH:401,LOGIN_REQUIRED:401,VERIFICATION_REQUIRED:409,CLOUDFLARE:409,CONFIG:409,BLOCKED:403,NOT_FOUND:404,RATE_LIMITED:429,UNSUPPORTED:422,TIMEOUT:504,CANCELLED:499};throw new HttpError(status[error.code]??502,error.code,'All source feeds failed','source',error.retryable,{...error.details,sources:result.sources});}const shelves=result.shelves.map(shelf=>{const items=visible(shelf.items as Row[]);const preview=source&&shelf.sectionIndex!==undefined?items:items.slice(0,limit);return {...shelf,itemCount:items.length,previewTruncated:preview.length<items.length,items:presentWorks(request,preview)};});return {items:shelves.flatMap(shelf=>shelf.items),shelves,sources:result.sources,partial:result.sources.some(value=>value.status==='error'),page:{limit,nextCursor:null},requestId:request.id};});
-        router.get('/sources',async(request)=>{const {limit,offset}=pageArgs(request);const items=options.sourceOperations?.available()??(db.db.prepare('SELECT * FROM source_registry ORDER BY source').all() as Row[]).map(row=>({source:row.source,enabled:Boolean(row.enabled),installed:true,manifest:JSON.parse(String(row.manifest_json)),updatedAt:row.updated_at}));return {items:items.slice(offset,offset+limit).map(item=>{const saved=db.db.prepare('SELECT enabled FROM source_registry WHERE source=?').get(item.source as string);return {...item,enabled:saved?Boolean(saved.enabled):item.enabled};}),page:{limit,nextCursor:offset+limit<items.length?Buffer.from(String(offset+limit)).toString('base64url'):null},requestId:request.id};});
+        router.get('/sources',async(request)=>{const {limit,offset}=pageArgs(request);const items=options.sourceOperations?.available()??(db.db.prepare('SELECT * FROM source_registry ORDER BY source').all() as Row[]).map(row=>({source:row.source,enabled:Boolean(row.enabled),installed:true,manifest:JSON.parse(String(row.manifest_json)),updatedAt:row.updated_at}));return {items:items.slice(offset,offset+limit).map(item=>{const saved=db.db.prepare('SELECT enabled FROM source_registry WHERE source=?').get(item.source as string);return {...item,homeScope:readSetting('incognito') === true ? undefined : catalog?.homeScope(String(item.source),sessions.id(request)),enabled:saved?Boolean(saved.enabled):item.enabled};}),page:{limit,nextCursor:offset+limit<items.length?Buffer.from(String(offset+limit)).toString('base64url'):null},requestId:request.id};});
         router.get('/sources/:key',async(request)=>{const source=sourceKey((request.params as Query).key);const available=options.sourceOperations?.available().find(value=>value.source===source);if(available){const saved=db.db.prepare('SELECT enabled FROM source_registry WHERE source=?').get(source);return {...available,enabled:saved?Boolean(saved.enabled):available.enabled,requestId:request.id};}const row=ensureSource(db,source);return {source,enabled:Boolean(row.enabled),installed:true,manifest:JSON.parse(String(row.manifest_json)),requestId:request.id};});
         router.post('/sources/:key/filter-options',async(request)=>{if(!options.sourceOperations)throw unavailable('source operations unavailable');const source=sourceKey((request.params as Query).key);return {...await options.sourceOperations.filterOptions(source,bodyObject(request.body),signal(request)),requestId:request.id};});
         for(const operation of ['enable','update','login','verify'] as const)router.post(`/sources/:key/${operation}`,async(request,reply)=>{const source=sourceKey((request.params as Query).key);const body=bodyObject(request.body,true);if(!options.sourceOperations)throw unavailable('source operations unavailable');if(operation==='verify'&&options.sourceOperations.host.registry.get(source)?.manifest.network?.confirmation?.auto?.birthDate&&readSetting('ageConfirmed')!==true)throw conflict('Adult age confirmation required before source verification');return sourceWrite(request,reply,'sources.'+operation,body,source,()=>options.sourceOperations!.execute(source,operation,body,signal(request)));});
         router.post('/search', async (request) => {
           const body=bodyObject(request.body); const query=body.query===''&&body.source&&body.filters&&typeof body.filters==='object'&&!Array.isArray(body.filters)&&Object.keys(body.filters).length?'':stringValue(body.query,'query',512); const source=body.source===undefined?undefined:sourceKey(body.source); const scope=body.scope ?? 'all'; if(!['all','title','summary','id','link','metadata'].includes(String(scope)))throw bad('scope is invalid');
           const limit=body.limit===undefined?50:integer(body.limit,'limit',1,200); const generation=body.requestGeneration===undefined?0:integer(body.requestGeneration,'requestGeneration'); const cursor=body.cursor===undefined?undefined:stringValue(body.cursor,'cursor',256);const filters=body.filters===undefined?undefined:bodyObject(body.filters);if(filters)jsonValue(filters,'filters',32000);
-          if(body.keywords!==undefined&&(!Array.isArray(body.keywords)||body.keywords.length<1||body.keywords.length>8||body.keywords.some(value=>typeof value!=='string'||!value.trim()||value.length>512)))throw bad('keywords is invalid');if(catalog){const selected=body.sources===undefined?undefined:Array.isArray(body.sources)&&body.sources.length<=101?body.sources.map(value=>sourceKey(value)):(()=>{throw bad('sources is invalid');})();const mediaKind=body.mediaKind===undefined?undefined:stringValue(body.mediaKind,'mediaKind',32);if(mediaKind&&!sourceContract.mediaKinds.includes(mediaKind as never))throw bad('mediaKind is invalid');const category=body.category===undefined?undefined:stringValue(body.category,'category',64);const input={query,scope:String(scope),source,sources:selected,mediaKind,category,cursor,limit,filters};const result=body.keywords?await catalog.searchKeywords(input,body.keywords as string[],signal(request)):await catalog.search(input,signal(request));return {...result,items:presentWorks(request,visible(result.items)),requestGeneration:generation,requestId:request.id};}
+          if(body.keywords!==undefined&&(!Array.isArray(body.keywords)||body.keywords.length<1||body.keywords.length>8||body.keywords.some(value=>typeof value!=='string'||!value.trim()||value.length>512)))throw bad('keywords is invalid');if(catalog){const selected=body.sources===undefined?undefined:Array.isArray(body.sources)&&body.sources.length<=101?body.sources.map(value=>sourceKey(value)):(()=>{throw bad('sources is invalid');})();const mediaKind=body.mediaKind===undefined?undefined:stringValue(body.mediaKind,'mediaKind',32);if(mediaKind&&!sourceContract.mediaKinds.includes(mediaKind as never))throw bad('mediaKind is invalid');const category=body.category===undefined?undefined:stringValue(body.category,'category',64);const input={query,scope:String(scope),source,sources:selected,mediaKind,category,cursor,limit,filters};const result=body.keywords?await catalog.searchKeywords(input,body.keywords as string[],signal(request)):await catalog.search(input,signal(request));
+            const sources = searchStatuses(result.sources, request);
+            return {...result,sources,items:presentWorks(request,visible(result.items)),requestGeneration:generation,requestId:request.id};
+          }
           if(filters&&Object.keys(filters).length)throw new HttpError(422,'UNSUPPORTED','Filters require source host','source');const offset=cursor===undefined?0:integer(Buffer.from(cursor,'base64url').toString('utf8'),'cursor'); const pattern='%'+query.replace(/[\\%_]/g,'\\$&')+'%';
           const fields:Record<string,string>={title:'title',summary:'summary',id:'work_id',link:'source_url'}; const column=fields[String(scope)]; const predicate=column?`${column} LIKE ? ESCAPE '\\'`:"(title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')";
           const rows=db.db.prepare(`SELECT * FROM works WHERE ${source?'source=? AND ':''}${predicate} ORDER BY updated_at DESC,source,work_id LIMIT ? OFFSET ?`).all(...(source?[source]:[]),...(column?[pattern]:[pattern,pattern]),limit,offset) as Row[];
@@ -470,7 +528,7 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
         const saveHistory = async (request: FastifyRequest, reply: FastifyReply) => {
             const params = request.params as Query;
             const body = bodyObject(request.body);
-            if (readSetting('incognito') === true) return {saved:false,reason:'INCOGNITO',requestId:request.id};
+            if (readSetting('incognito') === true || (body.authorEpoch!==undefined && body.authorEpoch!==String(readSetting('__authorPrivacyGeneration')??0))) return {saved:false,reason:'INCOGNITO',requestId:request.id};
             const source = sourceKey(params.source ?? body.source);
             const workId = stringValue(params.workId ?? body.workId, 'workId', 512);
             const work = ensureWork(db, source, workId);
@@ -673,9 +731,55 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
         }
         else
             db.db.prepare('UPDATE subscriptions SET enabled=0,next_due=NULL,deleted_at=updated_at,updated_at=?,version=version+1 WHERE subscription_id=?').run(now, id); appendEvent(db, 'subscription.updated', 'subscription', id, { subscriptionId: id, keepEvents }); return { subscriptionId: id, deleted: true, eventsPreserved: keepEvents, requestId: request.id }; }); });
-        router.post('/subscriptions/:id/check', async (request, reply) => {if(!catalog)throw unavailable('source host unavailable'); const id = stringValue((request.params as Query).id, 'id', 4096); const body = bodyObject(request.body, true); return idempotent(db, request, reply, 'subscriptions.check', body, { id }, () => { const subscription=db.db.prepare('SELECT enabled FROM subscriptions WHERE subscription_id=? AND deleted_at IS NULL').get(id);if(!subscription)throw notFound('Subscription not found');if(!subscription.enabled)throw conflict('Enable subscription before checking'); const now = new Date().toISOString(); db.db.prepare('UPDATE subscriptions SET next_due=?,updated_at=? WHERE subscription_id=?').run(now, now, id); appendEvent(db, 'subscription.updated', 'subscription', id, { subscriptionId: id }); return { subscriptionId: id, status: 'queued', requestId: request.id }; }, 202); });
+        router.post('/subscriptions/:id/check',async(request,reply)=>{
+            if(!catalog)throw unavailable('source host unavailable');
+            const id=stringValue((request.params as Query).id,'id',4096);
+            const body=bodyObject(request.body,true);
+            let version:number|undefined;
+            const result=idempotent(db,request,reply,'subscriptions.check',body,{id},()=>{
+                const subscription=db.db.prepare('SELECT enabled,version FROM subscriptions WHERE subscription_id=? AND deleted_at IS NULL').get(id);
+                if(!subscription)throw notFound('Subscription not found');
+                if(!subscription.enabled)throw conflict('Enable subscription before checking');
+                version=Number(subscription.version);
+                const now=new Date().toISOString();
+                db.db.prepare('UPDATE subscriptions SET next_due=?,updated_at=? WHERE subscription_id=?').run(now,now,id);
+                appendEvent(db,'subscription.updated','subscription',id,{subscriptionId:id});
+                return {subscriptionId:id,status:'queued',requestId:request.id};
+            },202);
+            // 事务成功且不是相同请求重放时才通知调度器。
+            if(version!==undefined)options.requestSubscriptionCheck?.(id,version);
+            return result;
+        });
         registerEvents(router, db, request=>sessions.valid(request),options.events);
         router.post('/events/read',async(request,reply)=>{const body=bodyObject(request.body),eventIds=body.eventIds;if(!Array.isArray(eventIds)||!eventIds.length||eventIds.length>500||eventIds.some(id=>typeof id!=='string'||!id||id.length>128))throw bad('eventIds is invalid');return idempotent(db,request,reply,'events.read',body,{eventIds},()=>{const unread=(eventIds as string[]).filter(id=>!db.db.prepare('SELECT 1 FROM event_read_states WHERE event_id=?').get(id));const result=markContentRead(db.db,eventIds as string[]),subscriptions=new Map<string,string[]>();for(const id of unread){const rows=db.db.prepare('SELECT subscription_id FROM subscription_events WHERE event_id=? UNION SELECT subscription_id FROM subscription_event_targets WHERE event_id=?').all(id,id);for(const row of rows){const key=String(row.subscription_id),ids=subscriptions.get(key)??[];ids.push(id);subscriptions.set(key,ids);}}for(const [subscriptionId,readEventIds]of subscriptions)appendEvent(db,'subscription.contentSeen','subscription',subscriptionId,{subscriptionId,readEventIds});return {...result,requestId:request.id};});});
+        router.post('/search/history/edit', async request => {
+          const {bucket,operation,word} = bodyObject(request.body);
+          if (!Array.isArray(bucket) || !(bucket.length===1 && bucket[0]==='all' ||
+            bucket.length===2 && typeof bucket[1]==='string' && (bucket[0]==='domain' && domainOrder.includes(bucket[1]) ||
+              bucket[0]==='source' && /^[A-Za-z0-9_-]{1,128}$/.test(bucket[1])))) throw bad('Invalid search history scope');
+          if (operation!=='remember' && operation!=='remove' && operation!=='clear') throw bad('Invalid search history edit');
+          const term = operation==='clear' ? '' : stringValue(word,'word',1024).trim();
+          if (operation!=='clear' && !term) throw bad('Empty search term');
+          db.db.exec('BEGIN IMMEDIATE');
+          try {
+            // Re-read the current mode and all buckets at write time. Two clients editing different buckets cannot clobber each other.
+            if (readSetting('incognito')===true) { db.db.exec('COMMIT'); return {saved:false,requestId:request.id}; }
+            const legacy=readSetting('searchHistory'), buckets=keywordHistoryBuckets(readSetting('searchHistories'),legacy);
+            const key=JSON.stringify(bucket), prev=buckets[key]??[];
+            const next=operation==='clear'?[]:operation==='remove'?prev.filter(x=>x!==term):[term,...prev.filter(x=>x!==term)].slice(0,30);
+            if (JSON.stringify(next)!==JSON.stringify(prev) || Array.isArray(legacy) && legacy.length) {
+              if (next.length) buckets[key]=next; else delete buckets[key];
+              if (Object.keys(buckets).length>1000 || Buffer.byteLength(JSON.stringify(buckets))>240000) throw bad('Search history is too large');
+              const now=new Date().toISOString(),version=Number(readSetting('__version')??0)+1;
+              const save=db.db.prepare('INSERT INTO app_settings(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at');
+              save.run('searchHistories',JSON.stringify(buckets),now);
+              db.db.prepare("DELETE FROM app_settings WHERE key='searchHistory'").run();
+              save.run('__version',JSON.stringify(version),now);
+              appendEvent(db,'account.updated','account','app',{keys:['searchHistories','searchHistory'],version});
+            }
+            db.db.exec('COMMIT'); return {saved:true,requestId:request.id};
+          } catch (error) { db.db.exec('ROLLBACK'); throw error; }
+        });
         const readMergedSettings = (): Row => {
           const rows = db.db.prepare("SELECT key,value_json FROM app_settings WHERE substr(key,1,2)<>'__' ORDER BY key").all() as unknown as Row[];
           const merged: Row = { ...preferenceDefaults };
@@ -691,10 +795,12 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
             throw conflict('Settings version conflict', { version: current }); const now = new Date().toISOString(); for (const [key, value] of Object.entries(suppliedSettings)) {
             identifier(key, 'settingKey', 128);if(key.startsWith('__'))throw bad('settingKey is reserved');
             db.db.prepare('INSERT INTO app_settings(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at').run(key, JSON.stringify(value), now);
-        } const version = current + 1; db.db.prepare("INSERT INTO app_settings(key,value_json,updated_at) VALUES('__version',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at").run(JSON.stringify(version), now); appendEvent(db, 'account.updated', 'account', 'app', { keys: Object.keys(suppliedSettings), version }); return { settings: readMergedSettings(), version, updatedAt: now, requestId: request.id }; }); });
-        const buildBackupPayload = async (include?: string[]) => {
+        } const version = current + 1; db.db.prepare("INSERT INTO app_settings(key,value_json,updated_at) VALUES('__version',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at").run(JSON.stringify(version), now); if(Object.keys(suppliedSettings).some(key=>key==='incognito'||key.startsWith('block')||key==='hidePreviews'))catalog?.invalidateHome(); appendEvent(db, 'account.updated', 'account', 'app', { keys: Object.keys(suppliedSettings), version }); return { settings: readMergedSettings(), version, updatedAt: now, requestId: request.id }; }); });
+        const buildBackupPayload = async (include?: string[], protectedFile=false) => {
+          if(!protectedFile&&include?.some(name=>['accounts','cookies','tavernConnectionSecrets'].includes(name)))
+            throw bad('Encrypted backup required');
           let snapshots:Record<string,Row>|undefined;
-          if(options.sourceOperations&&(include?.includes('accounts')||include?.includes('cookies'))){snapshots={};for(const row of db.db.prepare('SELECT source,account_json FROM source_accounts').all())snapshots[String(row.source)]=JSON.parse(String(row.account_json));for(const record of options.sourceOperations.host.registry.list()){const state=await options.sourceOperations.host.exportPrivateState(record.source,{includeAccounts:include.includes('accounts'),includeCookies:include.includes('cookies')});snapshots[record.source]={...state,...snapshots[record.source]};}}
+          if(options.sourceOperations&&(include?.includes('accounts')||include?.includes('cookies'))){snapshots={};for(const row of db.db.prepare('SELECT source,account_json FROM source_accounts').all())snapshots[String(row.source)]=JSON.parse(volumeKey(db.db).open('account_json:'+row.source,String(row.account_json)));for(const record of options.sourceOperations.host.registry.list()){const state=await options.sourceOperations.host.exportPrivateState(record.source,{includeAccounts:include.includes('accounts'),includeCookies:include.includes('cookies')});snapshots[record.source]={...state,...snapshots[record.source]};}}
           const settingsSnapshots=(!include||include.includes('sourceSettings'))?await snapshotSourceSettings():undefined;
           const backup=exportBackup(db.db,include,snapshots,settingsSnapshots,include?.includes('tavernConnectionSecrets')?await special?.connections.exportSecrets():undefined);
           if(Buffer.byteLength(JSON.stringify(backup))>128*1024*1024-4096)throw Object.assign(bad('Backup exceeds 128MiB; export fewer partitions'),{statusCode:413});
@@ -702,15 +808,36 @@ export function buildApp(db = new AppDatabase(), media = new MediaProxy(), optio
         };
         router.post('/backup/export',async(request)=>{const body=bodyObject(request.body,true);if(body.include!==undefined&&(!Array.isArray(body.include)||body.include.some(value=>typeof value!=='string')))throw bad('include is invalid');return buildBackupPayload(body.include as string[]|undefined);});
         router.get('/backup/export-file',async(request,reply)=>{const q=queryObject(request);const include=typeof q.include==='string'&&q.include?q.include.split(','):undefined;const backup=await buildBackupPayload(include);const buf=encodeParkbak(backup);const stamp=new Date().toISOString().slice(0,10);return reply.type('application/gzip').header('content-disposition',`attachment; filename="hentai-park-${stamp}.parkbak"`).send(buf);});
+        router.post('/backup/export-file',async(request,reply)=>{
+          const body=bodyObject(request.body);
+          const {include,password,format}=body;
+          if(!Array.isArray(include)||include.some(name=>typeof name!=='string')||!['parkbak','json'].includes(String(format)))throw bad('Invalid backup options');
+          const encrypt=typeof password==='string'&&password.length>0;
+          if(!encrypt&&(body.plaintext!==true||password!==undefined))throw bad('Backup password required');
+          const backup=await buildBackupPayload(include,encrypt);
+          const data=format==='parkbak'?encodeParkbak(backup):Buffer.from(JSON.stringify(backup));
+          const bytes=encrypt?await sealBackup(data,format==='parkbak'?'parkbak':'json',password):data;
+          if(bytes.length>128*1024*1024-4096)throw new HttpError(413,'BAD_REQUEST','Backup too large','validation');
+          return reply.type('application/octet-stream').header('cache-control','private, no-store').send(bytes);
+        });
         const connectionSecrets=async(backup:unknown)=>{const rows=bodyObject(backup).tavernConnectionSecrets;if(rows===undefined)return undefined;if(!special){if(Array.isArray(rows)&&rows.length===0)return [];throw bad('Model credential storage is unavailable');}return special.connections.prepareEncryptedSecrets(rows);};
-        const unpackIncomingBackup=(request:FastifyRequest):{body:Row;normalized:Row}=>{
+        const unpackIncomingBackup=async(request:FastifyRequest)=>{
           if(Buffer.isBuffer(request.body)){return {body:{requestKey:request.headers['idempotency-key']},normalized:normalizeIncomingBackup(request.body,db.db)};}
           const body=bodyObject(request.body);
-          if(typeof body.parkbakBase64==='string'){return {body,normalized:normalizeIncomingBackup(Buffer.from(body.parkbakBase64,'base64'),db.db)};}
+          if(typeof body.parkbakBase64==='string'){
+            let bytes:Buffer=Buffer.from(body.parkbakBase64,'base64');
+            if(bytes.length>128*1024*1024)throw bad('Backup too large');
+            if(encryptedBackup(bytes)){
+              try{bytes=await openBackup(bytes,body.password,volumeKey(db.db).backupKey());}
+              catch{throw new HttpError(400,'BACKUP_DECRYPT_FAILED','Invalid backup or password','validation');}
+            }
+            return {body:{requestKey:body.requestKey},normalized:normalizeIncomingBackup(bytes,db.db)};
+          }
+          if(Buffer.byteLength(JSON.stringify(body))>128*1024*1024)throw bad('Backup too large');
           return {body,normalized:normalizeIncomingBackup(body.backup,db.db)};
         };
-        router.post('/backup/import/preview',{bodyLimit:128*1024*1024},async(request)=>{if(!Buffer.isBuffer(request.body)){const body=bodyObject(request.body);if(Object.keys(body).some(key=>!['backup','parkbakBase64'].includes(key)))throw bad('Unexpected preview field');}const {normalized}=unpackIncomingBackup(request);await preparePrivateBackup(db.db,normalized,validatePrivateState);const encrypted=await connectionSecrets(normalized);return {...previewBackupImport(db.db,normalized,encrypted),requestId:request.id};});
-        router.post('/backup/import',{bodyLimit:128*1024*1024},async(request,reply)=>{const {body,normalized}=unpackIncomingBackup(request);await preparePrivateBackup(db.db,normalized,validatePrivateState);const encrypted=await connectionSecrets(normalized);return idempotent(db,request,reply,'backup.import',body,normalized,()=>{const result=importBackup(db.db,normalized,encrypted);appendEvent(db,'account.updated','account','app',{restored:true});return {...result,requestId:request.id};});});
+        router.post('/backup/import/preview',{bodyLimit:Math.ceil(128*1024*1024/3)*4+4096},async(request)=>{if(!Buffer.isBuffer(request.body)){const body=bodyObject(request.body);if(Object.keys(body).some(key=>!['backup','parkbakBase64','password'].includes(key)))throw bad('Unexpected preview field');}const {normalized}=await unpackIncomingBackup(request);await preparePrivateBackup(db.db,normalized,validatePrivateState);const encrypted=await connectionSecrets(normalized);return {...previewBackupImport(db.db,normalized,encrypted),requestId:request.id};});
+        router.post('/backup/import',{bodyLimit:Math.ceil(128*1024*1024/3)*4+4096},async(request,reply)=>{const {body,normalized}=await unpackIncomingBackup(request);await preparePrivateBackup(db.db,normalized,validatePrivateState);const encrypted=await connectionSecrets(normalized);return idempotent(db,request,reply,'backup.import',body,normalized,()=>{const result=importBackup(db.db,normalized,encrypted);catalog?.invalidateHome();appendEvent(db,'account.updated','account','app',{restored:true});return {...result,requestId:request.id};});});
         router.get('/diagnostics', async (request) => { const sourceCount = Number((db.db.prepare('SELECT COUNT(*) AS count FROM source_registry').get() as Row).count); const taskCount = Number((db.db.prepare("SELECT COUNT(*) AS count FROM download_tasks WHERE status NOT IN ('completed','cancelled')").get() as Row).count); return { api: { status: 'ok' }, database: { status: 'ok', userVersion: Number((db.db.prepare('PRAGMA user_version').get() as Row).user_version) }, worker: options.workerStatus?.() ?? 'unknown', sources: { count: sourceCount }, downloads: { pending: taskCount }, runtime:options.runtimeDiagnostics?.(), sensitiveFieldsRedacted: true, requestId: request.id }; });
         router.get('/diagnostics/logs', async (request) => { const q = queryObject(request); const limit = q.limit === undefined ? 200 : integer(q.limit, 'limit', 1, 500); return { items: await logger.list(limit), sensitiveFieldsRedacted: true, requestId: request.id }; });
         router.delete('/diagnostics/logs', async (request) => { await logger.clear(); return { cleared: true, requestId: request.id }; });

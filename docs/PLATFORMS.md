@@ -42,8 +42,12 @@ macOS 12 及以上可试用通用 ZIP，支持 Apple 芯片与 Intel。体验包
 
 按设备架构选择 x64 或 ARM64 安装程序或便携 ZIP。便携包解压后运行。文件名含 `unsigned` 表示未签名；下载时核对发布来源。Windows 备份包含阅读标注、酒馆资源和会话。站点登录状态可选；恢复后请核对原文位置及会话，保留原备份。
 
+## Linux
+
+可使用 GTK 桌面预览版浏览、阅读和下载，播放依赖 GStreamer，站点登录使用 WebKitGTK。仅在 Ubuntu 26.04 x86_64 上验证过本地构建的 `.deb`。其他发行版、架构和完整桌面功能仍待验证。见[构建与限制](linux/DEVELOPMENT.md)。
+
 ## Web
 
-每个实例供一人通过桌面或手机浏览器使用，可在本机运行或通过 Docker 部署。远程访问需要 HTTPS 和实例凭据。部署与镜像架构见[Web 部署](../clients/web/DEPLOYMENT.md)。
+每个实例供一人通过桌面或手机浏览器使用，可在本机运行或通过 Docker 部署。远程访问需要实例凭据，建议使用 HTTPS，可信私网也可用 HTTP 直连。部署与镜像架构见[Web 部署](../clients/web/DEPLOYMENT.md)。
 
 Web 数据与其他客户端独立，没有自动同步。Web 支持 JSON 和 `.parkbak`；与 Android 交换时可迁移收藏、进度、历史、标注、订阅目标和酒馆数据。请核对恢复报告中的平台专用项目。下载文件需单独保存。

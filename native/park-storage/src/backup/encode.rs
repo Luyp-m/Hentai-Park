@@ -78,7 +78,7 @@ fn group(
 pub fn write(
     db: &Connection,
     root: &Path,
-    dest: impl Write,
+    mut dest: impl Write,
     scope: Scope,
     library: bool,
     settings: bool,
@@ -92,9 +92,12 @@ pub fn write(
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::Invalid)?
         .as_millis();
-    write_at(
-        db, root, dest, scope, library, settings, plugins, stamp, cancelled,
-    )
+    // 旧入口没有口令参数，不能绕过凭据强制加密或自动备份的本机保护。
+    super::envelope::write(&mut dest, scope, None, |writer| {
+        write_at(
+            db, root, writer, scope, library, settings, plugins, stamp, cancelled,
+        )
+    })
 }
 
 pub(super) fn write_at(
@@ -130,7 +133,8 @@ pub(super) fn write_sections(
         let orphaned: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM tavern_edits e
              WHERE NOT EXISTS(SELECT 1 FROM tavern_resources r WHERE r.uid=e.uid))",
-            [], |row| row.get(0),
+            [],
+            |row| row.get(0),
         )?;
         if orphaned {
             return Err(Error::Invalid);

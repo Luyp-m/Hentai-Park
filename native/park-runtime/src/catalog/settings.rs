@@ -12,7 +12,11 @@ impl SourceCatalog {
         call: Invocation,
     ) -> Result<Value, Error> {
         let _guard = self.lock(change.is_some(), &call)?;
-        let entries = if management { self.registered()? } else { self.installed()? };
+        let entries = if management {
+            self.registered()?
+        } else {
+            self.installed()?
+        };
         let entry = entries
             .into_iter()
             .find(|row| row.key == key)
@@ -69,6 +73,7 @@ impl SourceCatalog {
                 }
                 _ => state.set_option(name, value, &call)?,
             }
+            self.warm.invalidate(key);
         }
         let settings = &state.snapshot()["settings"];
         let mut values = Map::new();

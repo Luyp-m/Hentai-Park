@@ -17,8 +17,8 @@ pub(crate) fn cookies_on_disk(root: &Path, key: &str) -> Result<Files> {
         }
         if name == hex {
             if let Some(pending) = read_json(&dir.join("pending_cookies.json"))? {
-                let files = serde_json::from_value(pending)?;
-                cookies::parse(&files, true).map_err(|_| Error::Invalid)?;
+                let mut files = serde_json::from_value(pending)?;
+                cookies::repair_index(&mut files).map_err(|_| Error::Invalid)?;
                 return Ok(files);
             }
         }
@@ -33,9 +33,12 @@ pub(crate) fn cookies_on_disk(root: &Path, key: &str) -> Result<Files> {
             .file_name()
             .into_string()
             .map_err(|_| Error::Invalid)?;
-        files.insert(format!("ie0_ps1/{name}"), fs::read_to_string(entry.path())?);
+        files.insert(
+            format!("ie0_ps1/{name}"),
+            crate::privacy::read_text(&entry.path())?,
+        );
     }
-    cookies::parse(&files, true).map_err(|_| Error::Invalid)?;
+    cookies::repair_index(&mut files).map_err(|_| Error::Invalid)?;
     Ok(files)
 }
 
@@ -45,6 +48,16 @@ pub(super) fn portable_metadata(row: &Value) -> Value {
         .map(|&key| (key.to_owned(), row[key].clone()))
         .collect::<Object>()
         .into()
+}
+
+/// Cookie 输入框仅用于一次性导入。请求头和托管账号开关只在显式携带凭据时迁移。
+pub(super) fn scoped_options(mut values: Object, credentials: bool) -> Object {
+    values.remove("siteCookieImport");
+    if !credentials {
+        values.remove("siteRequestHeaders");
+        values.remove("managedAccount");
+    }
+    values
 }
 
 pub(super) fn snapshot(root: &Path, credentials: bool) -> Result<Value> {
@@ -84,7 +97,10 @@ pub(super) fn snapshot(root: &Path, credentials: bool) -> Result<Value> {
     let mut cookies = Object::new();
     for key in keys {
         let mut state = object(read_json(&root.join(format!("source_state_{key}.json")))?)?;
-        settings.insert(key.clone(), object(state.remove("settings"))?.into());
+        settings.insert(
+            key.clone(),
+            scoped_options(object(state.remove("settings"))?, credentials).into(),
+        );
         if !registered.contains(&key) {
             if let Some(meta) = state.remove("restoreMetadata") {
                 if meta["key"] != key {
@@ -98,8 +114,8 @@ pub(super) fn snapshot(root: &Path, credentials: bool) -> Result<Value> {
             let jar = match state.remove("restoreCookies") {
                 None => cookies_on_disk(root, &key)?,
                 Some(value) => {
-                    let jar = serde_json::from_value(value)?;
-                    cookies::parse(&jar, true).map_err(|_| Error::Invalid)?;
+                    let mut jar = serde_json::from_value(value)?;
+                    cookies::repair_index(&mut jar).map_err(|_| Error::Invalid)?;
                     jar
                 }
             };

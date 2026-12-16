@@ -163,6 +163,8 @@ return { browser: {
 
 `siteUserAgent`、`siteRequestHeaders`、`siteCookieImport` はクライアントの予約キーです。プラグインがこれらのサイト設定を宣言する必要はなく、`this.config` から読み取ることもできません。
 
+Android のブラウザー要求は対応するサイトのカスタムヘッダーを適用し、別オリジンへの漏出を防ぐため自動リダイレクトを拒否します。ブラウザーが禁止するヘッダーは設定エラーになります。サイト画面では最初のナビゲーションにのみヘッダーを付け、カスタムヘッダーがある場合は別ホストへのリダイレクトをブロックします。
+
 `feeds[].options`、`searchFilters`、`settings` は同じ形式です。
 
 ```js
@@ -348,6 +350,10 @@ async resolveGameResource(workId, resourceId, channelId) {}
 
 `interaction(workId, {type, value}) → [{type, value, canUnset?}]` · `type: like | favorite | rating`
 
+- `favorites({folder?, page, cursor?}) → {items, hasNext, cursor?}` 現在のアカウントのお気に入りをページごとに取得します。フォルダを省略すると全件が対象です。
+- `favoriteFolders() → [{id, name}]` フォルダ名と文字列 ID を返します。
+- `favoriteTarget: true` · `interaction(workId, {type: 'favorite', value: true, folder})` 操作メソッドと一緒に宣言すると保存先を指定できます。サーバーで確認後、お気に入りの状態に同じ `folder` を含めて返します。
+
 `detail.relatedSections` は実際の関連性ごとに作品を分類します。`related(workId, {page, cursor})` は `WorkPage` を返します。カーソルに認証情報を含めないでください。`resolveLink(id)` は宣言済みの共有リンクだけを解決し、正式な作品 ID を返します。
 
 ### 一覧：`feed` / `search`
@@ -445,6 +451,8 @@ async textChapter(id, chapterId) {
 ### オンラインゲーム: `onlineGame`
 
 オンラインゲームのプラグインは `type: 'game', category: 'onlineGame'` を宣言し、作品に `mediaKind: 'game'` を指定します。プレイ時の `onlineGame(workId)` は `{kind: 'html', url, storageId?}` を返します。Flash は `{kind: 'flash', url, player, storageId?}` とし、SWF と同じホストの Ruffle スクリプトを指定します。URL は認証情報のない HTTPS の 443 番ポートに限定します。`storageId` はサイト内の安定した作品 ID で、省略時は workId を使い、認証情報を含めません。
+
+Web では、任意の `resourceDomains` にゲームのサブリソース用ドメインを最大 32 件指定できます。メイン文書と iframe には既存のナビゲーション権限が引き続き適用されます。
 
 
 ### ゲーム：`gameResources` / `resolveGameResource`
@@ -774,3 +782,5 @@ liveChatEvent(state, event) {
 ## 酒場
 
 酒場ソースは `type: 'tavern', category: 'tavern'` を宣言し、一覧項目に `mediaKind: 'tavern'` と `tavernKind: 'character' | 'lorebook'` を設定します。`tavernAsset(id)` の実装で能力が自動公開されます。完全な JSON は `{kind, format: 'json', data}`、標準カード情報を含む PNG は `{kind: 'character', format: 'png', url}` を返します。URL と全リダイレクトは宣言ドメイン内の認証情報を含まない公開 HTTPS に限り、上限は 12 MiB です。表紙のみの画像や外部スクリプトを使わないでください。
+
+共通 Rust サービスを使うクライアントと Web サーバーは `{kind: 'character', format: 'charx', url}` にも対応します。アーカイブ直下の `card.json` を JSON キャラクターカードとして保存します。アーカイブは一時ファイルに書き込み、上限は 192 MiB です。展開後のカードの上限は 12 MiB です。

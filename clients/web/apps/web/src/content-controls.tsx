@@ -45,18 +45,18 @@ function WorkAuthors({work,source,navigate}:{work:Row;source:string;navigate?:(h
  if(!authors.length && !spec)return null;
  const link=typeof spec?.url==='string'?spec.url:undefined;
  const names=authors.length?authors:[t(link?'浏览作者主页':'浏览作者作品')];
- async function follow(address:string){
+ async function follow(address:string,author:string){
    current.current?.abort();const controller=new AbortController();current.current=controller;
    setBusy(true);setError('');
    try{
-     const href=await resolveContentAddress(source,address,controller.signal);
+     let href=await resolveContentAddress(source,address,controller.signal);if(href.startsWith('/source/') && new URL(href,location.origin).searchParams.get('authorQueue')==='1')href+='&author='+encodeURIComponent(author);
      if(controller.signal.aborted)return;
      if(href.startsWith('/')&&navigate)navigate(href);else window.location.assign(href);
    }catch(reason){if(!controller.signal.aborted)setError(errorText(reason));}
    finally{if(current.current===controller&&!controller.signal.aborted)setBusy(false);}
  }
  return <div className="tag-row"><span>{t("作者")}</span>{names.map(name=>{
-   if(link)return <button type="button" key={name} className="chip" disabled={busy} onClick={()=>void follow(link)}>{name}</button>;
+   if(link)return <button type="button" key={name} className="chip" disabled={busy} onClick={()=>void follow(link,name)}>{name}</button>;
    const params=new URLSearchParams({source,q:String(spec?.keyword??name),scope:'all'});
    if(spec?.filters)params.set('filters',JSON.stringify(spec.filters));
    const href='/search?'+params;
@@ -78,7 +78,7 @@ export function WorkDetails({work,source,workId,navigate,readHref}:WorkDetailsPr
  </div>:null}
  {images.loading&&caps.thumbnails?<section className="work-thumbnail-section work-thumbnail-loading" aria-busy="true"><h2>{t("页面预览")}</h2><div className="work-thumbnail-grid">{Array.from({length:6},(_,index)=><div className="work-thumbnail-link work-preview-skeleton" key={index} aria-hidden="true"/>)}</div></section>:null}
  {images.loading?<section className="work-preview-section work-preview-loading" aria-busy="true"><h2>{t("预览图")}</h2><div className="work-preview-grid">{Array.from({length:6},(_,index)=><div className="work-preview-button work-preview-skeleton" key={index} aria-hidden="true"/>)}</div><p role="status">{t("正在读取预览图")}</p></section>:images.error?<p role="status">{images.error}<button className="chip" onClick={images.retry}>{t("重试预览图")}</button></p>:images.data?.images.length?<section className="work-preview-section"><h2>{t("预览图")}</h2><div className="work-preview-grid">{images.data.images.map((entry,index)=><figure key={index}><button type="button" className="work-preview-button" aria-label={t("查看第")+(index+1)+t("张大图")} aria-haspopup="dialog" onClick={()=>setImage(index)}><ContentImage authorization={entry.thumbnailAuthorization} alt={t("作品预览 ")+(index+1)} retry={false}/></button></figure>)}</div><MediaLightboxModal open={image!==undefined} title={String(work.title??t("预览图"))} items={images.data.images.map((entry,idx)=>({id:String(idx),type:'image' as const,authorization:entry.mediaAuthorization}))} index={image??0} onIndexChange={setImage} onClose={()=>setImage(undefined)}/></section>:null}
- {caps.metadataMagnets?<section><h2>{t("磁链")}</h2>{magnets.loading?<p role="status">{t("正在读取磁链")}</p>:magnets.error?<p role="status">{magnets.error}<button className="chip" onClick={magnets.retry}>{t("重试磁链")}</button></p>:magnets.data?.items.length?<ul>{magnets.data.items.map((item,index)=><li key={index}><a href={String(item.url)} rel="noreferrer">{String(item.name||t("磁链 ")+(index+1))}</a>{item.size?' · '+String(item.size):''} <button className="chip" onClick={()=>void navigator.clipboard.writeText(String(item.url)).catch(()=>undefined)}>{t("复制磁链")}</button></li>)}</ul>:<p>{t("暂无磁链。")}</p>}</section>:null}
+ {caps.metadataMagnets?<section><h2>{t("磁链")}</h2>{magnets.loading?<p role="status">{t("正在读取磁链")}</p>:magnets.error?<p role="status">{magnets.error}<button className="chip" onClick={magnets.retry}>{t("重试磁链")}</button></p>:magnets.data?.items.length?<ul>{magnets.data.items.map((item,index)=><li key={index}><a href={String(item.url)} rel="noreferrer">{String(item.name||t("磁链 ")+(index+1))}</a>{item.size?' · '+String(item.size):''} <button className="chip" disabled={!navigator.clipboard} onClick={()=>void navigator.clipboard.writeText(String(item.url)).catch(()=>undefined)}>{t("复制磁链")}</button></li>)}</ul>:<p>{t("暂无磁链。")}</p>}</section>:null}
  {caps.comments&&work.commentsAvailable!==false?<details key={base} className="detail-secondary" onToggle={e=>{if(e.currentTarget.open)setOpenedComments(base);}}>
  <summary>{t("评论")}</summary>{openedComments===base?<CommentsPanel source={source} workId={workId} context={commentContext}/>:null}</details>:null}{caps.related?<RelatedPanel source={source} workId={workId} navigate={navigate}/>:null}{caps.interaction?<details className="detail-secondary"><summary>{t("原站互动")}</summary><InteractionPanel source={source} workId={workId}/></details>:null}
  </section>;

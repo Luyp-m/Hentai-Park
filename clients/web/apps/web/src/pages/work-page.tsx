@@ -1,6 +1,7 @@
-import { DetailTag, DetailTagActions } from './detail-tag-actions.js';
-import { useContext, useEffect, useState, type ReactNode } from 'react';
-import { EmptyState, StatusMessage } from '@hentai-park/design-system';
+// 读取作品详情和章节。验证完成后按当前作品及失败阶段恢复读取，避免重复加载已成功的内容。
+import { CombinedTagSearch, DetailTag, DetailTagActions } from './detail-tag-actions.js';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { EmptyState, StatusMessage, showToast } from '@hentai-park/design-system';
 import { workIdentityKey, type WorkTag } from '@hentai-park/domain-model';
 import { api, type ApiChapter } from '../api.js';
 import { SourceNames, navigateClick } from '../app/app-context.js';
@@ -17,6 +18,12 @@ import { StateView, errorMessage, useAsync, useServerVersion } from '../page-ui.
 import { FavoriteButton } from '../shared/favorite-button.js';
 import { TagPackReminder } from '../tag-pack-reminder.js';
 import { useOpenedSubscription } from '../subscription-navigation.js';
+import {
+  // 章节续页受阻时保留已读目录，只恢复该页。
+  ReadVerification,
+  // 确认目录失败是否具备原地验证能力。
+  verificationIdOf,
+} from '../source-login-controls.js';
 
 const NAMESPACE_LABELS: Record<string, string> = {
   female: '女性标签',
@@ -30,6 +37,41 @@ const NAMESPACE_LABELS: Record<string, string> = {
   mixed: '混合',
   other: '其他标签',
 };
+
+function WorkIdentityActions({ title, id, code, address }: {
+  title: string; id: string; code: unknown; address?: string;
+}) {
+  const [error, setError] = useState(false);
+  let url: string | undefined;
+  try {
+    const original = new URL(address ?? '');
+    if (original.protocol === 'https:' && !original.username && !original.password) url = original.href;
+  } catch { /* An absent or invalid original is not a shareable link. */ }
+  const copy = async (value: string) => {
+    setError(false);
+    try { await navigator.clipboard.writeText(value); showToast(t('已复制'), 'success'); }
+    catch { setError(true); }
+  };
+  const share = async () => {
+    if (!url) return;
+    setError(false);
+    try { await navigator.share({ title, text: title, url }); }
+    catch (e) { if (!(e instanceof DOMException && e.name === 'AbortError')) setError(true); }
+  };
+  const nativeShare = !!url && typeof navigator.share === 'function' &&
+    (!navigator.canShare || navigator.canShare({ title, text: title, url }));
+  return <div className="action-row">
+    <button type="button" className="chip" onClick={() => void copy(title)}>{t('复制标题')}</button>
+    <button type="button" className="chip" onClick={() => void copy(id)}>{t('复制作品编号')}</button>
+    {typeof code === 'string' && code.trim() && code !== id &&
+      <button type="button" className="chip" onClick={() => void copy(code)}>{t('复制资料编号')}</button>}
+    {url && <a className="secondary-link" href={url} target="_blank" rel="noopener noreferrer">{t('打开原站')}</a>}
+    {url && (nativeShare
+      ? <button type="button" className="chip" onClick={() => void share()}>{t('分享链接')}</button>
+      : <button type="button" className="chip" onClick={() => void copy(title + '\n' + url)}>{t('复制标题与链接')}</button>)}
+    {error && <p role="alert">{t('操作失败，请重试')}</p>}
+  </div>;
+}
 
 export function WorkPage({
   parts,
@@ -47,27 +89,42 @@ export function WorkPage({
   const sourceNames = useContext(SourceNames);
   const source = decodeURIComponent(parts[0] ?? '');
   const id = decodeURIComponent(parts[1] ?? '');
+  const [readRetry, retryRead] = useState<{ error: unknown }>();
+  const interrupted = useRef<{
+    error: unknown;
+    work: Awaited<ReturnType<typeof api.work>>;
+    chapters?: Awaited<ReturnType<typeof api.chapters>>;
+    cursors: Set<string>;
+  } | undefined>(undefined);
   const state = useAsync(
     async (signal) => {
-      const work = await api.work(source, id, signal);
-      const chapters =
-        work.capabilities.metadataOnly || ['game', 'tavern'].includes(work.mediaKind)
-          ? undefined
-          : await api.chapters(source, id, { directoryId: directory }, signal);
-      const cursors = new Set<string>();
-      while (requestedChapter && chapters && !chapters.items.some(row => row.chapterId === requestedChapter)) {
-        const next = chapters.page?.nextCursor;
-        if (!next || cursors.has(next)) break;
-        cursors.add(next);
-        const page = await api.chapters(source, id, { directoryId: directory, cursor: next }, signal);
-        chapters.items = chapters.items.concat(page.items);
-        chapters.page = page.page;
+      // 首次定位章节可能读过多页。仅当前错误触发的重试可接续，换作品或重新进入都从详情开始。
+      const saved = readRetry && interrupted.current?.error === readRetry.error ? interrupted.current : undefined;
+      interrupted.current = undefined;
+      const work = saved?.work ?? await api.work(source, id, signal);
+      let chapters = saved?.chapters;
+      const cursors = saved?.cursors ?? new Set<string>();
+      try {
+        if (!chapters && !work.capabilities.metadataOnly && !['game', 'tavern'].includes(work.mediaKind)) {
+          chapters = await api.chapters(source, id, { directoryId: directory }, signal);
+        }
+        while (requestedChapter && chapters && !chapters.items.some(row => row.chapterId === requestedChapter)) {
+          const next = chapters.page?.nextCursor;
+          if (!next || cursors.has(next)) break;
+          const page = await api.chapters(source, id, { directoryId: directory, cursor: next }, signal);
+          cursors.add(next);
+          chapters.items = chapters.items.concat(page.items);
+          chapters.page = page.page;
+        }
+      } catch (error) {
+        if (!signal.aborted && verificationIdOf(error)) interrupted.current = { error, work, chapters, cursors };
+        throw error;
       }
       return [work, chapters] as const;
     },
     [source, id, directory, requestedChapter],
     undefined,
-    { cacheKey: 'work:' + JSON.stringify([source, id, directory, requestedChapter]) },
+    { cacheKey: 'work:' + JSON.stringify([source, id, directory, requestedChapter]), refreshKey: readRetry },
   );
   const historyVersion = useServerVersion();
   const resume = useAsync(() => api.history({ source, workId: id, resume: true, limit: 1 }), [source, id, historyVersion]);
@@ -75,12 +132,21 @@ export function WorkPage({
   const [busy, setBusy] = useState(false);
   const [extra, setExtra] = useState<ApiChapter[]>([]);
   const [cursor, setCursor] = useState<string | null>();
+  const [moreError, setMoreError] = useState<unknown>();
+  const [loadingMore, setLoadingMore] = useState(false);
+  const pageRequest = useRef<AbortController | undefined>(undefined);
   const [activeTag, setActiveTag] = useState<WorkTag>();
   useBackDismissable(Boolean(activeTag), () => setActiveTag(undefined));
 
   useEffect(() => {
     setExtra([]);
     setCursor(state.data?.[1]?.page?.nextCursor);
+    setMoreError(undefined);
+    setLoadingMore(false);
+    return () => {
+      pageRequest.current?.abort();
+      pageRequest.current = undefined;
+    };
   }, [state.data]);
 
   const work = state.data?.[0];
@@ -152,12 +218,34 @@ export function WorkPage({
   const tagSheet = activeTag && <DetailTagActions key={JSON.stringify(activeTag)} tag={activeTag}
     subscribable={work?.capabilities.subscriptionUpdates === true} navigate={navigate} close={() => setActiveTag(undefined)} />;
 
-  const more = () =>
-    operate(async () => {
-      const value = await api.chapters(source, id, { directoryId: directory, cursor: cursor ?? undefined });
+  const more = async () => {
+    if (!cursor || pageRequest.current) return;
+    const request = pageRequest.current = new AbortController();
+    setMoreError(undefined);
+    setLoadingMore(true);
+    try {
+      const value = await api.chapters(source, id, { directoryId: directory, cursor }, request.signal);
+      if (request.signal.aborted) return;
       setExtra((rows) => [...rows, ...value.items]);
       setCursor(value.page?.nextCursor);
-    });
+    } catch (error) {
+      if (!request.signal.aborted) setMoreError(error);
+    } finally {
+      if (pageRequest.current === request) {
+        pageRequest.current = undefined;
+        setLoadingMore(false);
+      }
+    }
+  };
+  const loadMore = cursor ? <div className="action-row">
+    {moreError ? <>
+      <span role="status">{errorMessage(moreError)}</span>
+      <ReadVerification source={source} error={moreError} onRetry={() => void more()} />
+    </> : null}
+    <button className="chip" disabled={busy || loadingMore} onClick={more}>
+      {t(loadingMore ? '正在加载' : moreError ? '重试' : '加载更多章节')}
+    </button>
+  </div> : null;
 
   if (work && !temporarilyVisible && work.blocked) {
     return (
@@ -199,6 +287,7 @@ export function WorkPage({
         {message ? <p role="status">{message}</p> : null}
         {updateRead.error ? <button className="chip" onClick={updateRead.retry}>{t('标为已读')}</button> : null}
         {tagSheet}
+        <CombinedTagSearch key={workIdentityKey({source,id})} tags={work.tags ?? []} maxTerms={work.tagSearchMaxTerms} maxLength={work.tagSearchMaxLength} navigate={navigate} />
         {renderArticleReader([source, id, firstReadable.chapterId].map(encodeURIComponent))}
         <details className="detail-secondary">
           <summary>{t('更多')}</summary>
@@ -206,9 +295,7 @@ export function WorkPage({
           <div className="tag-row">
             {(work.tags ?? []).map(renderTag)}
           </div>
-          <a className="secondary-link" href={work.sourceUrl} target="_blank" rel="noopener noreferrer">
-            {t('打开原站')}
-          </a>
+          <WorkIdentityActions key={workIdentityKey({ source, id })} title={work.title} id={id} code={work.workCode} address={work.sourceUrl} />
           {chapters.length > 1 ? (
             <ul className="chapter-list">
               {chapters.map((chapter) => (
@@ -220,11 +307,7 @@ export function WorkPage({
               ))}
             </ul>
           ) : null}
-          {cursor ? (
-            <button className="chip" disabled={busy} onClick={more}>
-              {t('加载更多章节')}
-            </button>
-          ) : null}
+          {loadMore}
         </details>
         <WorkDetails
           work={work}
@@ -284,7 +367,8 @@ export function WorkPage({
       >
         {t('返回站点')}
       </a>
-      <StateView loading={false} error={state.error} empty={false}>
+      <StateView loading={false} error={state.error} empty={false}
+        read={{ source, onRetry: () => retryRead({ error: state.error }) }}>
         {work ? (
           <>
             <section
@@ -422,13 +506,12 @@ export function WorkPage({
               <details className="detail-secondary">
                 <summary>{t('更多')}</summary>
                 {work.tags?.length ? <TagPackReminder source={source} /> : null}
-                <a className="secondary-link" href={work.sourceUrl} target="_blank" rel="noopener noreferrer">
-                  {t('打开原站')}
-                </a>
+                <WorkIdentityActions key={workIdentityKey({ source, id })} title={work.title} id={id} code={work.workCode} address={work.sourceUrl} />
               </details>
             </section>
 
             {tagSheet}
+            <CombinedTagSearch key={workIdentityKey({source,id})} tags={work.tags ?? []} maxTerms={work.tagSearchMaxTerms} maxLength={work.tagSearchMaxLength} navigate={navigate} />
 
             {!work.capabilities.metadataOnly &&
             !webVideoOnly &&
@@ -495,11 +578,7 @@ export function WorkPage({
                 ) : (
                   <EmptyState title={t('暂无章节')} detail={t('服务端没有返回可阅读章节。')} />
                 )}
-                {cursor ? (
-                  <button className="chip" onClick={more} disabled={busy}>
-                    {t('加载更多章节')}
-                  </button>
-                ) : null}
+                {loadMore}
               </section>
             ) : null}
 

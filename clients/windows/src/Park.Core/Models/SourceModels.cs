@@ -10,6 +10,8 @@ public sealed class SourceError : Exception
     public IReadOnlyDictionary<string, string> Params { get; }
     public int? Status { get; }
     public string? Url { get; }
+    // 仅宿主能绑定真实读取，不能从插件的错误 JSON 反序列化验证权限。
+    public SiteVerification? Verification { get; init; }
     public IReadOnlyDictionary<string, string> Diagnostics { get; }
 
     public SourceError(
@@ -77,7 +79,8 @@ public sealed record FilterOptionDef(
     IReadOnlyList<string>? DependsOn = null,
     double Step = 1,
     double? Minimum = null,
-    double? Maximum = null);
+    double? Maximum = null,
+    bool KeywordDependent = false);
 
 public sealed record FeedDefinition(
     string Key,
@@ -144,6 +147,11 @@ public sealed record SourceManifest(
     IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> I18n,
     JsonObject RawManifest)
 {
+    public bool OffersSubscription(string dimension) =>
+        Capabilities.SubscriptionUpdates && RawManifest["updateSubscriptions"] is JsonObject updates &&
+        updates["dimensions"] is JsonArray dimensions && dimensions.OfType<JsonObject>()
+            .Any(item => item["key"] is JsonValue key && key.TryGetValue<string>(out var value) && value==dimension);
+
     public bool OffersReference(string category) =>
         (Capabilities.MetadataOnly || Capabilities.RankingOnly && Capabilities.MetadataDetail) &&
         (Category == category || RawManifest["rankings"] is JsonArray boards &&
@@ -301,7 +309,8 @@ public sealed record SourceManifest(
                 choices,
                 item["dynamic"]?.GetValue<bool>() ?? false,
                 ReadStringList(item["dependsOn"]), item["step"]?.GetValue<double>() ?? 1,
-                item["min"]?.GetValue<double>(), item["max"]?.GetValue<double>()));
+                item["min"]?.GetValue<double>(), item["max"]?.GetValue<double>(),
+                item["keywordDependent"]?.GetValue<bool>() ?? false));
         }
         return result;
     }
@@ -399,7 +408,7 @@ public sealed record WorkPage(
     bool HasNext,
     string? Cursor);
 
-public sealed record TagEntry(string Name, string Keyword, int? Count = null, JsonObject? Filters = null);
+public sealed record TagEntry(string Name, string Keyword, int? Count = null, JsonObject? Filters = null, string? SearchTerm = null);
 public sealed record TagGroup(string Namespace, string Label, IReadOnlyList<TagEntry> Tags);
 public sealed record ChapterInfo(string Id, string Title)
 {
@@ -435,13 +444,17 @@ public sealed record WorkDetail(
     bool HasRelated = false,
     bool HasThumbnailPages = false,
     int? ThumbnailTotal = null,
-    bool CanSubscribe = false)
+    bool CanSubscribe = false,
+    bool CanSubscribeWork = false)
 {
     public IReadOnlyList<ChapterInfo> EffectiveChapters =>
         Chapters ?? [new ChapterInfo(string.IsNullOrEmpty(SingleChapterId) ? "_" : SingleChapterId, Item.Title)];
 }
 
 public sealed record PageTransform(string Type, int Segments);
+
+// 仅在本次章节读取期间使用，限制延迟图片标识只能交给生成它的原站脚本。
+public sealed record ChapterImageOrigin(string Source, string Script, string WorkId, string ChapterId);
 
 public sealed record ChapterPage(
     int Index,
@@ -451,7 +464,11 @@ public sealed record ChapterPage(
     IReadOnlyList<string> Fallbacks,
     int? Width,
     int? Height,
-    PageTransform? Transform);
+    PageTransform? Transform)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ChapterImageOrigin? Origin { get; init; }
+}
 
 public sealed record TextChapterData(string Title, IReadOnlyList<string> Paragraphs)
 {

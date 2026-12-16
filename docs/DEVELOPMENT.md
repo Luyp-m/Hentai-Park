@@ -6,7 +6,7 @@
 
 ## 环境与构建
 
-Android、Apple、Windows 和 Web 各自使用平台工具链，共享 Rust 核心、站点插件和数据契约。安装 Node.js 24.22.3、pnpm 10.33.2 与 Rust stable 后，在仓库根目录运行 `pnpm --dir clients/web install --frozen-lockfile`。
+Android、Apple、Windows、Linux 和 Web 各自使用平台工具链，共享 Rust 核心、站点插件和数据契约。安装 Node.js 24.22.3、pnpm 10.33.2 与 Rust stable 后，在仓库根目录运行 `pnpm --dir clients/web install --frozen-lockfile`。
 
 ### Android 手机和平板
 
@@ -18,6 +18,10 @@ gradle -p clients/android :app:assembleRelease
 ```
 
 测试包可使用 `:app:assembleDebug -PparkAbis=x86_64`。正式签名读取 `android/key.properties` 中的 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`。构建保留原包名、数据目录和凭据存储；加密存储依赖的版本和摘要仍由 `pubspec.lock` 固定。
+
+### Linux
+
+在 Ubuntu 26.04 x86_64 上安装开发依赖后，运行 `bash clients/linux/package.sh`。打包使用 `clients/linux/Cargo.toml` 中的应用版本，流水线核对它与 `pubspec.yaml` 一致。见 [Linux 构建与验证](linux/DEVELOPMENT.md)。
 
 ### iPhone、iPad 与 macOS
 
@@ -39,6 +43,7 @@ bash tools/package_apple.sh
 | --- | --- |
 | `clients/android/` | Compose 手机和平板应用 |
 | `clients/apple/` | SwiftUI iPhone、iPad 和 macOS 应用 |
+| `clients/linux/` | GTK 4、WebKitGTK 和 GStreamer 原生客户端及 Debian 打包脚本 |
 | `clients/windows/` | WinUI 3 应用 |
 | `clients/web/` | Web 前端、服务与容器配置 |
 | `native/` | 共享 Rust 核心、网络运行时、存储和平台绑定 |
@@ -227,7 +232,10 @@ GitHub Release 正文就是应用内更新对话框的内容，由各平台更�
 
 - 恢复事务先写入文件与 Cookie，再提交数据库标记；重启遇到已提交日志只清理日志，不重放旧快照。前台与 Android 后台均在读取设置、书库或插件前恢复未提交事务。源注册表的 `removedOfficial` 随备份保存，合并恢复保留本机及备份的撤回记录。
 
-- 备份包含书库、进度、标注、订阅目标、全局设置、站点配置，以及已保存的酒馆资源原文件与会话；不含离线正文和媒体缓存。酒馆 AI 服务配置及密钥不进入备份。勾选“站点登录与确认状态”后，同一 `.parkbak` 文件还包含站点 Cookie、Token、插件私有数据和站点验证状态；默认不勾选，自动备份不包含这些凭据。文件未加密，应妥善保管。
+- 备份包含书库、进度、标注、订阅目标、全局设置、站点配置，以及已保存的酒馆资源原文件与会话；不含离线正文和媒体缓存。原生酒馆 AI 服务配置及密钥不进入备份。Web 模型参数可导出，密钥须主动勾选。勾选“站点登录与确认状态”后，同一 `.parkbak` 文件还包含站点 Cookie、Token、插件私有数据和站点验证状态；默认不勾选，自动备份不包含这些凭据。普通分区不含自定义认证请求头。手动导出默认加密，含凭据时强制加密；自动备份使用本机密钥。旧明文备份仍可读取。
+
+- 加密文件使用二进制头 `HPENC001`、模式字节（1 口令，2 本机）、格式字节（1 gzip .parkbak，2 Web JSON）、16 字节盐和 12 字节随机数。全部 38 字节作为 AES-256-GCM 认证数据，密文末尾为 16 字节标签。口令按原始 UTF-8 经 PBKDF2-HMAC-SHA256 迭代 600000 次派生 32 字节密钥。原生加密文件上限 128 MiB，先认证再解析。自动备份不可跨密钥恢复。
+- 原生站点私有数据、Cookie 和含凭据的事务日志在文件边界加密。平台先解锁本机密钥，恢复旧事务后在独占锁内逐文件迁移。Linux 密钥存放在用户配置目录的 `hentai-park/device.key`，仅当前用户可读写，迁移时单独保管。Web 升级前须核对[卷外密钥](../clients/web/DEPLOYMENT.md#先准备卷外密钥)。
 
 - 酒馆资源及会话存于书库 SQLite，角色设定在会话中保留快照；恢复时同标识内容冲突创建副本并重映射引用。AI 接口地址、模型和参数单独保存在本地 JSON，密钥通过平台安全存储保存；请求使用独立 HTTP 客户端，不共享站点 Cookie 或跟随重定向。卡片、世界书和模型输出均按文本处理，不执行其中的脚本。
 - 恢复时，文件中的站点会话替换对应站点当前会话，与书库及配置一起提交，失败时回滚。Cookie 保留原路径、域、属性和有效期，不延长过期时间；导入前按已安装插件声明校验域名。未安装站点的会话随配置保留，安装后按实际插件声明恢复。过期、绑定设备、浏览器或 IP 的验证可能需要重新完成。
@@ -254,7 +262,7 @@ GitHub Release 正文就是应用内更新对话框的内容，由各平台更�
 
 ## 跨平台构建与发布
 
-- `release.yml` 在 `codex/release-*` 候选分支推送后构建全平台。可以在默认分支手动选择 `build`。候选运行生成 Android 三个 ABI 的正式签名 APK、Apple IPA 与通用 macOS ZIP、Windows 两种架构的安装程序与便携包，并检查 Web 双架构镜像构建。
+- `release.yml` 在 `codex/release-*` 候选分支推送后构建全平台。可以在默认分支手动选择 `build`。候选运行生成 Android 三个 ABI 的正式签名 APK、Apple IPA 与通用 macOS ZIP、Windows 两种架构的安装程序与便携包、Linux amd64 的 deb 和摘要，并检查 Web 双架构镜像构建。
 - 将通过验收的同一提交放到默认分支并创建版本标签，再在标签上执行 `publish`。填写构建运行号和三个已验 APK 摘要。流程核对提交、工件、包名、版本码、ABI 和证书，用两个原生架构的运行器构建并合并 Web 镜像，随后把原工件附到同一 GitHub Release。发布工作流也可在默认分支运行，此时填写已签收的标签以定位原工件。
 - `pubspec.yaml` 保存原生应用版本和构建号，`clients/web/package.json` 保存 Web 版本。联合发布时，两处版本必须与 `vX.Y.Z` 标签一致。发布说明写在 `docs/RELEASE_NOTES.md`。
 

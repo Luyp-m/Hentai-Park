@@ -1,3 +1,4 @@
+import { uuid } from './uuid.js';
 import './tag-pack.css';
 import {translateContent} from './content-translation.js';
 import {confirmAction} from '@hentai-park/design-system';
@@ -37,13 +38,14 @@ export function LanguageTools(){
   </section>;
 }
 
-export function TranslateText({text,automatic=false}:{text:string;automatic?:boolean}){
+export function TranslateText({text,automatic=false,requested=false}:{text:string;automatic?:boolean;requested?:boolean}){
   const prefs={settings:useContext(PreferenceSettingsContext),ready:true},container=useRef<HTMLElement>(null),[visible,setVisible]=useState(false);useEffect(()=>{const observer=new IntersectionObserver(entries=>setVisible(entries.some(entry=>entry.isIntersecting)));if(container.current)observer.observe(container.current);return()=>observer.disconnect();},[]);
   const language=useLanguage(),[translated,setTranslated]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);useEffect(()=>{setTranslated('');setMessage('');},[text,language]);
   const controller=useRef<AbortController|undefined>(undefined);useEffect(()=>()=>{controller.current?.abort();setBusy(false);},[text,language]);
   const translate=async()=>{controller.current?.abort();const active=new AbortController();controller.current=active;setBusy(true);setMessage('');setTranslated('');try{const result=await translateContent(text,language,active.signal,setTranslated);if(!active.signal.aborted)setTranslated(result);}catch(error){if(!active.signal.aborted)setMessage(error instanceof Error?error.message:t('翻译失败，原文仍可使用。'));}finally{if(controller.current===active)setBusy(false);}};
-  useEffect(()=>{if((visible||automatic)&&prefs.ready&&prefs.settings.autoTranslateContent===true&&prefs.settings.contentTranslationEnabled===true&&text.trim())void translate();return()=>controller.current?.abort();},[automatic?true:visible,automatic,prefs.ready,prefs.settings.autoTranslateContent,prefs.settings.contentTranslationEnabled,text,language]);
-  return <aside ref={container} style={{display:'grid',gap:12,lineHeight:1.7}} aria-label={t('内容翻译')}>{!automatic||message?<button className="chip" disabled={busy||!text} onClick={()=>void translate()}>{busy?t('正在翻译'):t('翻译此段内容')}</button>:null}{busy?<button className="chip" onClick={()=>{controller.current?.abort();setBusy(false);setMessage(t('翻译已取消，原文仍可使用。'));}}>{t('取消翻译')}</button>:null}{translated?<><p style={{margin:0,whiteSpace:'pre-wrap'}}>{translated}</p><small>{t('机器翻译，原文保留。')}</small></>:null}{message?<p role="status">{message}</p>:null}</aside>;
+  const canStart = prefs.settings.contentTranslationEnabled===true && (requested ? visible : (visible || automatic) && prefs.settings.autoTranslateContent===true);
+  useEffect(()=>{if(canStart && text.trim())void translate();return()=>controller.current?.abort();},[canStart,text,language]);
+  return <aside ref={container} style={{display:'grid',gap:12,lineHeight:1.7}} aria-label={t('内容翻译')}>{(!automatic&&!requested)||message?<button className="chip" disabled={busy||!text} onClick={()=>void translate()}>{busy?t('正在翻译'):t('翻译此段内容')}</button>:null}{busy?<button className="chip" onClick={()=>{controller.current?.abort();setBusy(false);setMessage(t('翻译已取消，原文仍可使用。'));}}>{t('取消翻译')}</button>:null}{translated?<><p style={{margin:0,whiteSpace:'pre-wrap'}}>{translated}</p><small>{t('机器翻译，原文保留。')}</small></>:null}{message?<p role="status">{message}</p>:null}</aside>;
 }
 type PackIdentity = Pick<Pack, 'source' | 'locale'>;
 const packEvent = 'hp:tag-packs';
@@ -72,7 +74,7 @@ export function publishPack({source,locale}: PackIdentity) {
   invalidatePack(identity);
   if (packChannel) packChannel.postMessage(identity);
   else {
-    try { localStorage.setItem(packEvent,JSON.stringify({...identity,revision:crypto.randomUUID()})); } catch { /* 本页已更新。 */ }
+    try { localStorage.setItem(packEvent,JSON.stringify({...identity,revision:uuid()})); } catch { /* 本页已更新。 */ }
   }
 }
 export function SelectedTextTranslation({readSelection}:{readSelection?:()=>string|undefined}={}){const [text,setText]=useState(''),[error,setError]=useState('');return <section style={{display:'grid',gap:12}} aria-label={t('选中文字翻译')}><button className="chip" onClick={()=>{const selection=window.getSelection(),anchor=selection?.anchorNode?.parentElement,focus=selection?.focusNode?.parentElement;const start=anchor?.closest('.article-reader,.novel-reader article'),end=focus?.closest('.article-reader,.novel-reader article');const value=start&&start===end?selection?.toString()??'':readSelection?.()??'';if(!value.trim()||value.length>100000){setError(t('请在正文中选择不超过100000字的文字。'));return;}setText(value);setError('');}}>{t('使用选中的正文')}</button>{error?<p role="alert">{error}</p>:null}{text?<TranslateText text={text}/>:null}</section>;}

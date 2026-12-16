@@ -12,6 +12,7 @@ public sealed class SubscriptionChecks(ParkDatabase database, SourceManager sour
     private readonly object gate = new();
     private readonly Dictionary<string, Task<bool>> pending = [];
     public event Action? Changed;
+    public event Action? ExplicitChanged;
     private CancellationTokenSource? lifetime;
     private Task? worker;
 
@@ -59,14 +60,14 @@ public sealed class SubscriptionChecks(ParkDatabase database, SourceManager sour
         finally { owner.Dispose(); }
     }
 
-    public Task<bool> CheckAsync(string id, string source, bool force, CancellationToken ct)
+    public Task<bool> CheckAsync(string id, string source, bool force, CancellationToken ct, bool notify = false)
     {
         lock (gate)
         {
             ct.ThrowIfCancellationRequested();
             if (lifetime == null) throw new OperationCanceledException();
             if (pending.TryGetValue(id, out var existing)) return existing.WaitAsync(ct);
-            var call = CheckCoreAsync(id, source, force, lifetime.Token);
+            var call = CheckCoreAsync(id, source, force, lifetime.Token, notify);
             pending.Add(id, call);
             _ = call.ContinueWith(done => {
                 _ = done.Exception;
@@ -78,12 +79,15 @@ public sealed class SubscriptionChecks(ParkDatabase database, SourceManager sour
         }
     }
 
-    private async Task<bool> CheckCoreAsync(string id, string source, bool force, CancellationToken shutdown)
+    private async Task<bool> CheckCoreAsync(string id, string source, bool force, CancellationToken shutdown, bool notify)
     {
         using var token = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
         token.CancelAfter(TimeSpan.FromMinutes(3));
-        return await database.CheckSubscriptionAsync(id, AppSettings.Instance.SubscriptionUpdateHours, force,
+        var changed = await database.CheckSubscriptionAsync(id, AppSettings.Instance.SubscriptionUpdateHours, force,
             new Reader(sources, source, token.Token), token.Token);
+        if (notify && changed && !token.IsCancellationRequested)
+            ExplicitChanged?.Invoke();
+        return changed;
     }
 
     private async Task TickAsync(CancellationToken ct)
@@ -91,12 +95,14 @@ public sealed class SubscriptionChecks(ParkDatabase database, SourceManager sour
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
         while (await timer.WaitForNextTickAsync(ct))
         {
-            if (sources.HostWindowHandle == 0 || !AppSettings.Instance.AdultConfirmed || AppSettings.Instance.SubscriptionUpdateHours <= 0) continue;
+            if (sources.HostWindowHandle == 0 || !AppSettings.Instance.AdultConfirmed ||
+                AppSettings.Instance.Incognito || AppSettings.Instance.SubscriptionUpdateHours <= 0) continue;
             try
             {
                 if (JsonNode.Parse(await database.DueSubscriptionsAsync(ct)) is not JsonArray targets) continue;
                 foreach (var target in targets.OfType<JsonObject>())
                 {
+                    if (AppSettings.Instance.Incognito) break;
                     await CheckAsync(target["id"]!.GetValue<string>(), target["source"]!.GetValue<string>(), false, ct);
                 }
             }

@@ -4,7 +4,7 @@ import SwiftUI
 private extension View {
     @ViewBuilder func shelfSheetSize() -> some View {
         #if os(macOS)
-        self.frame(minWidth: 360, minHeight: 300)
+        self.frame(minWidth: 480, minHeight: 300)
         #else
         self.parkSheet()
         #endif
@@ -304,6 +304,11 @@ private extension View {
         }
     }
 
+    func setSelected(_ id: LibraryWorkID, to value: Bool) {
+        selecting = true
+        if value { selected.insert(id) } else { selected.remove(id) }
+    }
+
     func finishSelection() {
         selecting = false
         selected.removeAll()
@@ -543,6 +548,117 @@ extension Notification.Name {
             }.onDisappear { loaded = nil }
     }
 }
+enum DownloadTileAction: Equatable {
+    case resume(String), details, unavailable
+    static func resolve(grid: Bool, cover: Bool, canShowDetail: Bool, canRead: Bool,
+                        saved: String?, chapters: [String]) -> Self {
+        if grid == cover {
+            guard canRead, let first = chapters.first else { return .unavailable }
+            if let saved, chapters.contains(saved) { return .resume(saved) }
+            return .resume(first)
+        }
+        return canShowDetail ? .details : .unavailable
+    }
+}
+
+@MainActor struct DownloadArtwork: View {
+    let session: ProgressSession
+    let work: LibraryWork
+    let allowRemote: Bool
+    var aspect: CGFloat = ParkAspect.portrait
+    @Environment(\.blurCovers) private var globalBlur
+    @Environment(\.colorScheme) private var scheme
+    @State private var descriptor: (String, Bool)?
+    @State private var offlinePixels: CGImage?
+
+    private var placeholder: String {
+        ParkAspect.placeholderSymbol(mediaType: work.media, category: work.contentDomain)
+    }
+
+    var body: some View {
+        Group {
+            if let offlinePixels {
+                Color.clear
+                    .aspectRatio(aspect, contentMode: .fit)
+                    .overlay {
+                        ZStack {
+                            ParkPalette.surfaceHigh(scheme)
+                            Image(decorative: offlinePixels, scale: 1)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .blur(radius: globalBlur ? 14 : 0)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: ParkRadii.small, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: ParkRadii.small, style: .continuous)
+                            .stroke(ParkPalette.outlineVariant(scheme), lineWidth: 0.5)
+                    )
+            } else if allowRemote, let descriptor {
+                ParkCoverImage(
+                    session: session,
+                    source: work.source,
+                    address: descriptor.0,
+                    aspect: aspect,
+                    placeholder: placeholder,
+                    coverBlurred: descriptor.1,
+                    maxDecodeSize: 360
+                )
+            } else {
+                ParkCoverImage(
+                    session: session,
+                    source: work.source,
+                    address: "",
+                    aspect: aspect,
+                    placeholder: placeholder
+                )
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: "\(work.source)|\(work.workId)|\(allowRemote)|\(work.chapters.count)") {
+            descriptor = nil
+            offlinePixels = nil
+            if work.downloaded && !work.invalidDownload && work.media == "comic" {
+                if let asset = try? await session.offlineCoverAsset(work),
+                   let decoded = try? await decodedPage(asset, maxSize: 360) {
+                    if !Task.isCancelled {
+                        offlinePixels = decoded
+                        return
+                    }
+                }
+            }
+            guard allowRemote else { return }
+            do {
+                let value = try await session.downloadCoverDescriptor(work)
+                try Task.checkCancellation()
+                descriptor = value
+            } catch { }
+        }
+    }
+}
+
+@MainActor struct DownloadSelectionGesture: ViewModifier {
+    let grid: Bool
+    let work: LibraryWork
+    @ObservedObject var selection: DownloadSelection
+    let tr: (String) -> String
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if grid, !selection.selecting {
+            content.simultaneousGesture(LongPressGesture().onEnded { _ in select() })
+                .accessibilityAction(named: Text(tr("批量选择"))) { select() }
+        } else {
+            content.modifier(DownloadRowSelectionMenu(enabled: !grid, work: work, selection: selection, tr: tr))
+        }
+    }
+
+    private func select() {
+        guard !selection.selecting else { return }
+        ParkHaptics.selection()
+        selection.selected = [work.libraryID]
+        selection.selecting = true
+    }
+}
 
 @MainActor struct ShelfControls: View {
     private enum Panel: Identifiable {
@@ -563,11 +679,16 @@ extension Notification.Name {
     let incognito: Bool
     let tr: (String) -> String
     let manageCategories: () -> Void
+    var openUpdates: (() -> Void)? = nil
+    var openPlaylists: (() -> Void)? = nil
+    var openSubscriptions: (() -> Void)? = nil
+    var locale: String = "en"
+    @Environment(\.colorScheme) private var scheme
+    @State private var searching = false
     @State private var panel: Panel?
     @State private var draft = ShelfPreferences()
     @State private var searchDraft = ""
     @State private var categoryDraft: Int64?
-    @State private var searching = false
     @State private var removing = false
     @State private var working = false
     @State private var failed = false
@@ -575,20 +696,59 @@ extension Notification.Name {
     @State private var outcome = ""
 
     private var targets: [LibraryWork] { visible.filter { options.selected.contains($0.libraryID) } }
+    private var hasActiveFilters: Bool {
+        options.display.libraryFilterKind != "all"
+            || !options.display.libraryFilterSources.isEmpty
+            || options.display.libraryFilterUnread
+            || options.display.libraryFilterDownloaded
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: ParkGap.s) {
             if options.failed {
-                action("重试") { Task { await options.refresh(session) } }
+                HStack {
+                    Text(tr("加载失败")).font(.footnote).foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                    Spacer()
+                    Button(tr("重试")) { Task { await options.refresh(session) } }
+                }
+                .padding(.horizontal, ParkGap.page)
             }
             if options.selecting {
-                action("取消选择") { options.finishSelection() }
-                action("分类") { name = ""; panel = .categories }.disabled(targets.isEmpty)
-                action("迁移到其他站点") {
-                    let selection = targets
-                    if !selection.isEmpty { panel = .migration(selection) }
-                }.disabled(targets.isEmpty)
-                action("标为已读") { apply(.markRead) }.disabled(targets.isEmpty)
-                action("取消收藏") { removing = true }.disabled(targets.isEmpty)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: ParkGap.s) {
+                        ParkFilterPill(label: tr("取消选择"), selected: false, icon: "xmark") {
+                            options.finishSelection()
+                        }
+                        ParkFilterPill(label: tr("分类"), selected: false, icon: "folder") {
+                            name = ""; panel = .categories
+                        }
+                        .disabled(targets.isEmpty)
+                        ParkFilterPill(label: tr("迁移到其他站点"), selected: false, icon: "arrow.right.arrow.left") {
+                            let selection = targets
+                            if !selection.isEmpty { panel = .migration(selection) }
+                        }
+                        .disabled(targets.isEmpty)
+                        ParkFilterPill(label: tr("标为已读"), selected: false, icon: "checkmark.circle") {
+                            apply(.markRead)
+                        }
+                        .disabled(targets.isEmpty)
+                        Button {
+                            removing = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "trash").font(.caption)
+                                Text(tr("取消收藏")).font(.subheadline.weight(.medium))
+                            }
+                            .foregroundColor(.red)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 34)
+                            .background(Capsule().fill(Color.red.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(targets.isEmpty)
+                    }
+                    .padding(.horizontal, ParkGap.page)
+                }
             } else {
                 ParkFilterStrip {
                     if let library=InstalledSources.library {
@@ -609,7 +769,16 @@ extension Notification.Name {
                     HStack {
                         ParkLocalSearch(text: $options.term, prompt: tr("搜索"), tr: tr)
                             .accessibilityIdentifier("shelf-search")
-                        Button(tr("取消")) { options.term = ""; searching = false }
+                        if !options.term.isEmpty {
+                            Button {
+                                options.term = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(tr("清空"))
+                        }
                     }
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 10)], spacing: 10) {
@@ -631,8 +800,18 @@ extension Notification.Name {
                     action("管理分类", manageCategories)
                 }
             }
-            if failed { Text(tr("保存失败，请重试")).foregroundColor(.secondary) }
-            if !outcome.isEmpty { Text(outcome) }
+            if failed {
+                Text(tr("保存失败，请重试"))
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .padding(.horizontal, ParkGap.page)
+            }
+            if !outcome.isEmpty {
+                Text(outcome)
+                    .font(.caption)
+                    .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
+                    .padding(.horizontal, ParkGap.page)
+            }
         }
         .disabled(working)
         .parkPanel(item: $panel) { sheet in

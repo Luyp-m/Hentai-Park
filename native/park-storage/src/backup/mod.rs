@@ -1,24 +1,47 @@
 mod desktop;
 pub use desktop::{automatic_desktop_if_due, import_desktop, save_desktop};
 mod archive;
-pub use archive::{search_history, HistoryEdit, add_blocked_tag, automatic_if_due, block_library_item, ignore_dictionary_reminder, remember_game_reply, save, set_home_membership, set_preferences};
-mod encode;
-mod import;
+pub use archive::{
+    add_blocked_tag, automatic_if_due, block_library_item, ignore_dictionary_reminder,
+    remember_game_reply, save, search_history, set_home_membership, set_preferences,
+    update_work_block, HistoryEdit,
+};
 mod cancel_read;
-pub use import::{DecodedBackup, Import};
+mod encode;
+mod envelope;
+mod import;
 pub(crate) use import::subscriptions as import_subscriptions;
+pub use import::{DecodedBackup, Import};
 mod library;
 mod sources;
 pub(crate) use sources::cookies_on_disk;
 /// 调用方持有源目录写锁。沿用恢复日志同步 Cookie 分区与浏览器，保留账号配置。
-pub fn clear_site_cookies(root: &std::path::Path, key: &str, domains: Vec<String>,
-    browser: &dyn crate::recovery::RecoveryBrowser) -> std::result::Result<(), crate::recovery::Error> {
+pub fn clear_site_cookies(
+    root: &std::path::Path,
+    key: &str,
+    domains: Vec<String>,
+    browser: &dyn crate::recovery::RecoveryBrowser,
+) -> std::result::Result<(), crate::recovery::Error> {
     use crate::recovery::{self, Partition};
-    let mut db = rusqlite::Connection::open_with_flags(root.join("park.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let mut db = rusqlite::Connection::open_with_flags(
+        root.join("park.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
     recovery::recover(root, &db, Some(browser))?;
     let before = cookies_on_disk(root, key)?;
-    let partition = Partition { before, after: Default::default(), domains };
-    recovery::apply(root, &mut db, Default::default(), [(key.to_owned(), partition)].into(), Some(browser), |_| Ok(()))
+    let partition = Partition {
+        before,
+        after: Default::default(),
+        domains,
+    };
+    recovery::apply(
+        root,
+        &mut db,
+        Default::default(),
+        [(key.to_owned(), partition)].into(),
+        Some(browser),
+        |_| Ok(()),
+    )
 }
 mod tavern;
 pub use encode::write;
@@ -52,9 +75,7 @@ type Object = Map<String, Value>;
 
 fn read_json(path: &Path) -> Result<Option<Value>> {
     match fs::symlink_metadata(path) {
-        Ok(m) if m.is_file() => Ok(Some(serde_json::from_reader(io::BufReader::new(
-            fs::File::open(path)?,
-        ))?)),
+        Ok(m) if m.is_file() => Ok(Some(serde_json::from_slice(&crate::privacy::read(path)?)?)),
         Ok(_) => Err(Error::Invalid),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),

@@ -543,7 +543,7 @@ mod tests {
         }
         assert!(address("https://example.org/data").is_ok());
         let temp = tempfile::tempdir().unwrap();
-        let store = ProgressStore::open_library(temp.path().to_str().unwrap().into()).unwrap();
+        let store = ProgressStore::open_fixture(temp.path().to_str().unwrap().into()).unwrap();
         assert!(matches!(
             store.sync_website_statistics(false, false, JSON.into(), None, Request::new()),
             Err(Failure::ConfirmationRequired)
@@ -559,7 +559,7 @@ mod tests {
     #[test]
     fn repeat_revision_failure_rollback() {
         let temp = tempfile::tempdir().unwrap();
-        let store = ProgressStore::open_library(temp.path().to_str().unwrap().into()).unwrap();
+        let store = ProgressStore::open_fixture(temp.path().to_str().unwrap().into()).unwrap();
         write(&store, false, JSON).unwrap();
         let duplicate = JSON.replace("}]", r#"},{"rank":7,"domain":"example.org","change":-3}]"#);
         write(&store, false, &duplicate).unwrap();
@@ -603,7 +603,7 @@ mod tests {
     #[test]
     fn reopen_preferences_history_and_clear() {
         let temp = tempfile::tempdir().unwrap();
-        let start = || ProgressStore::open_library(temp.path().to_str().unwrap().into()).unwrap();
+        let start = || ProgressStore::open_fixture(temp.path().to_str().unwrap().into()).unwrap();
         let store = start();
         write(&store, true, HTML).unwrap();
         write(&store, false, JSON).unwrap();
@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn pages_keep_original_ranks() {
         let temp = tempfile::tempdir().unwrap();
-        let store = ProgressStore::open_library(temp.path().to_str().unwrap().into()).unwrap();
+        let store = ProgressStore::open_fixture(temp.path().to_str().unwrap().into()).unwrap();
         let mut data: serde_json::Value = serde_json::from_str(JSON).unwrap();
         data["rows"] = json!((1..=101)
             .map(|i| json!({"rank":i*3,"domain":format!("s{i}.example.org")}))

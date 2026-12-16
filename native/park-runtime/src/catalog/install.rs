@@ -28,6 +28,7 @@ pub struct PluginPreview {
     pub manifest: Value,
     pub sha256: String,
     pub url: String,
+    pub repository_url: Option<String>,
     pub existing: Option<Value>,
     code: String,
 }
@@ -35,32 +36,71 @@ fn domains(manifest: &Value) -> Vec<String> {
     park_storage::cookies::declared_domains(manifest)
 }
 impl SourceCatalog {
-    pub fn site_window(&self, key:&str, address:&url::Url, login:bool, call:Invocation) -> Result<park_net::SiteWindow,Error> {
-        let _lock=self.lock(false,&call)?;
-        let list=registry(&self.root).map_err(|_|Error::Storage)?;
-        let entry=list["sources"].as_array().and_then(|rows|rows.iter().find(|r| r["key"]==key && r["enabled"]!=false)).ok_or(Error::Config)?;
-        let manifest=installed_manifest(&self.root,key,entry["sha256"].as_str().ok_or(Error::Config)?,&self.polyfills,call)?;
-        if login && manifest["account"]["loginUrl"].as_str().and_then(|raw|url::Url::parse(raw).ok()).as_ref()!=Some(address) {
+    pub fn site_window(
+        &self,
+        key: &str,
+        address: &url::Url,
+        login: bool,
+        call: Invocation,
+    ) -> Result<park_net::SiteWindow, Error> {
+        let _lock = self.lock(false, &call)?;
+        let list = registry(&self.root).map_err(|_| Error::Storage)?;
+        let entry = list["sources"]
+            .as_array()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|r| r["key"] == key && r["enabled"] != false)
+            })
+            .ok_or(Error::Config)?;
+        let manifest = installed_manifest(
+            &self.root,
+            key,
+            entry["sha256"].as_str().ok_or(Error::Config)?,
+            &self.polyfills,
+            call,
+        )?;
+        if login
+            && manifest["account"]["loginUrl"]
+                .as_str()
+                .and_then(|raw| url::Url::parse(raw).ok())
+                .as_ref()
+                != Some(address)
+        {
             return Err(Error::Config);
         }
-        let session=self.sessions.partition(key,Purpose::Source)?;
-        let window=session.site_window(domains(&manifest),login)?;
-        if !window.allowed(address){return Err(Error::Config);}
+        let state = crate::SourceState::open(&self.root, key)?;
+        let headers = crate::native_host::site_headers(&state.snapshot()["settings"])?;
+        let session = self
+            .sessions
+            .partition(key, Purpose::Source)?
+            .with_request_headers(headers);
+        let window = session.site_window(domains(&manifest), login)?;
+        if !window.allowed(address) {
+            return Err(Error::Config);
+        }
         Ok(window)
     }
 
-    pub fn manual_read_window(&self, key: &str, digest: &str, address: &url::Url, call: &Invocation) -> Result<park_net::SiteWindow, Error> {
+    pub fn manual_read_window(
+        &self,
+        key: &str,
+        digest: &str,
+        address: &url::Url,
+        call: &Invocation,
+    ) -> Result<park_net::SiteWindow, Error> {
         let _lock = self.lock(false, call)?;
         let list = registry(&self.root).map_err(|_| Error::Storage)?;
-        let current = list["sources"].as_array().is_some_and(|rows| rows.iter().any(|row|
-            row["key"] == key && row["enabled"] != false && row["sha256"] == digest
-        ));
+        let current = list["sources"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["key"] == key && row["enabled"] != false && row["sha256"] == digest)
+        });
         let host = address.host_str().ok_or(Error::Config)?;
         if !current || !park_net::public_https(address) {
             return Err(Error::Config);
         }
         let state = crate::SourceState::open(&self.root, key)?;
         let headers = crate::native_host::site_headers(&state.snapshot()["settings"])?;
+        self.warm.invalidate(key);
         Ok(self
             .sessions
             .partition(key, Purpose::Source)?
@@ -68,41 +108,145 @@ impl SourceCatalog {
             .site_window(vec![host.into()], true)?)
     }
 
-    pub fn clear_site_cookies(&self, key: &str, browser: &dyn RecoveryBrowser, call: Invocation) -> Result<(), Error> {
+    pub fn clear_site_cookies(
+        &self,
+        key: &str,
+        browser: &dyn RecoveryBrowser,
+        call: Invocation,
+    ) -> Result<(), Error> {
         let _lock = self.lock(true, &call)?;
         let list = registry(&self.root).map_err(|_| Error::Storage)?;
-        let row = list["sources"].as_array().and_then(|rows| rows.iter().find(|row| row["key"] == key)).ok_or(Error::Config)?;
-        let manifest = installed_manifest(&self.root, key, row["sha256"].as_str().unwrap_or(""), &self.polyfills, call.clone())?;
+        let row = list["sources"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["key"] == key))
+            .ok_or(Error::Config)?;
+        let manifest = installed_manifest(
+            &self.root,
+            key,
+            row["sha256"].as_str().unwrap_or(""),
+            &self.polyfills,
+            call.clone(),
+        )?;
         call.check()?;
-        self.sessions.partition(key, Purpose::Source)?.invalidate()?;
-        park_storage::backup::clear_site_cookies(&self.root, key, domains(&manifest), browser).map_err(|_| Error::Storage)
+        self.sessions
+            .partition(key, Purpose::Source)?
+            .invalidate()?;
+        self.warm.invalidate(key);
+        park_storage::backup::clear_site_cookies(&self.root, key, domains(&manifest), browser)
+            .map_err(|_| Error::Storage)
     }
-    pub fn move_site(&self, key: &str, anchor: &str, after: bool, call: &Invocation) -> Result<(), Error> {
+    pub fn move_site(
+        &self,
+        key: &str,
+        anchor: &str,
+        after: bool,
+        call: &Invocation,
+    ) -> Result<(), Error> {
         let _lock = self.lock(true, call)?;
         park_storage::plugins::order_sources(&self.root, |rows| {
-            let locate = |key: &str| rows.iter().position(|r| r["key"] == key)
-                .ok_or(park_storage::recovery::Error::InvalidJournal);
+            let locate = |key: &str| {
+                rows.iter()
+                    .position(|r| r["key"] == key)
+                    .ok_or(park_storage::recovery::Error::InvalidJournal)
+            };
             let from = locate(key)?;
             let to = locate(anchor)?;
-            if from == to { return Ok(()); }
+            if from == to {
+                return Ok(());
+            }
             let row = rows.remove(from);
             rows.insert(to - usize::from(from < to) + usize::from(after), row);
             Ok(())
-        }).map_err(|_| Error::Storage)
+        })
+        .map_err(|_| Error::Storage)
     }
 
     pub fn reset_order(&self, bundled: &[String], call: &Invocation) -> Result<(), Error> {
         let _lock = self.lock(true, call)?;
-        let positions: HashMap<_, _> = bundled.iter().enumerate().map(|(i,k)| (k.as_str(), i)).collect();
+        let positions: HashMap<_, _> = bundled
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (k.as_str(), i))
+            .collect();
         park_storage::plugins::order_sources(&self.root, |rows| {
-            rows.sort_by_key(|r| positions.get(r["key"].as_str().unwrap_or("")).copied().unwrap_or(usize::MAX));
+            rows.sort_by_key(|r| {
+                positions
+                    .get(r["key"].as_str().unwrap_or(""))
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
             Ok(())
-        }).map_err(|_| Error::Storage)
+        })
+        .map_err(|_| Error::Storage)
     }
 
     pub fn set_enabled(&self, key: &str, enabled: bool, call: &Invocation) -> Result<(), Error> {
         let _lock = self.lock(true, call)?;
+        self.warm.invalidate(key);
         park_storage::plugins::set_enabled(&self.root, key, enabled).map_err(|_| Error::Storage)
+    }
+    pub fn edit_sites(
+        &self,
+        keys: &[String],
+        action: &str,
+        category: Option<&str>,
+        call: &Invocation,
+    ) -> Result<(), Error> {
+        let selected: std::collections::HashSet<_> = keys.iter().map(String::as_str).collect();
+        if selected.is_empty()
+            || !matches!(action, "enable" | "disable" | "first" | "last" | "category")
+        {
+            return Err(Error::Config);
+        }
+        let _lock = self.lock(true, call)?;
+        park_storage::plugins::order_sources(&self.root, |rows| {
+            let chosen = |row: &Value| selected.contains(row["key"].as_str().unwrap_or_default());
+            if rows.iter().filter(|row| chosen(row)).count() != selected.len() {
+                return Err(park_storage::recovery::Error::InvalidJournal);
+            }
+            match action {
+                "first" | "last" => rows.sort_by_key(|row| chosen(row) == (action == "last")),
+                "category" => {
+                    for row in rows.iter_mut().filter(|row| chosen(row)) {
+                        if let Some(category) = category {
+                            row["categoryOverride"] = json!(category);
+                        } else if let Some(object) = row.as_object_mut() {
+                            object.remove("categoryOverride");
+                        }
+                    }
+                }
+                _ => {
+                    for row in rows.iter_mut().filter(|row| chosen(row)) {
+                        row["enabled"] = json!(action == "enable");
+                    }
+                }
+            }
+            Ok(())
+        })
+        .map_err(|_| Error::Storage)?;
+        for key in keys {
+            self.warm.invalidate(key);
+        }
+        Ok(())
+    }
+    pub fn link_repository(
+        &self,
+        expected: &[Value],
+        address: &str,
+        call: &Invocation,
+    ) -> Result<(), Error> {
+        let _lock = self.lock(true, call)?;
+        park_storage::plugins::order_sources(&self.root, |rows| {
+            for old in expected {
+                let row = rows
+                    .iter_mut()
+                    .find(|row| **row == *old)
+                    .ok_or(park_storage::recovery::Error::InvalidJournal)?;
+                row["repositoryUrl"] = json!(address);
+            }
+            Ok(())
+        })
+        .map_err(|_| Error::Storage)
     }
     pub fn seed(
         &self,
@@ -111,6 +255,7 @@ impl SourceCatalog {
         call: &Invocation,
     ) -> Result<(), Error> {
         let _lock = self.lock(true, call)?;
+        self.warm.invalidate_all();
         park_storage::plugins::seed(&self.root, index, asset).map_err(|_| Error::Storage)
     }
     pub(super) fn lock(&self, exclusive: bool, call: &Invocation) -> Result<fs::File, Error> {
@@ -179,6 +324,7 @@ impl SourceCatalog {
             manifest,
             sha256,
             url,
+            repository_url: None,
             existing,
             code,
         })
@@ -228,9 +374,11 @@ impl SourceCatalog {
             if meta["key"] != key {
                 return Err(Error::Config);
             }
+            let path = tmp.path().join(format!("source_state_{key}.json"));
+            let bytes = serde_json::to_vec(&state).map_err(|_| Error::Storage)?;
             fs::write(
-                tmp.path().join(format!("source_state_{key}.json")),
-                serde_json::to_vec(&state).map_err(|_| Error::Storage)?,
+                &path,
+                park_storage::privacy::encode(&path, &bytes).map_err(|_| Error::Storage)?,
             )
             .map_err(|_| Error::Storage)?;
         }
@@ -269,6 +417,11 @@ impl SourceCatalog {
         row["version"] = preview.manifest["version"].clone();
         row["origin"] = json!(origin);
         row["url"] = json!(preview.url);
+        if let Some(repository) = &preview.repository_url {
+            row["repositoryUrl"] = json!(repository);
+        } else if let Some(object) = row.as_object_mut() {
+            object.remove("repositoryUrl");
+        }
         row["sha256"] = json!(preview.sha256);
         let mut generation = [0u8; 16];
         getrandom::fill(&mut generation).map_err(|_| Error::Storage)?;
@@ -277,6 +430,7 @@ impl SourceCatalog {
         self.sessions
             .partition(key, Purpose::Source)?
             .invalidate()?;
+        self.warm.invalidate(key);
         snapshot
             .commit(
                 &self.root,
@@ -297,11 +451,22 @@ impl SourceCatalog {
         self.remove_installed(expected, true, browser, call)
     }
 
-    pub fn uninstall_personal(&self, expected: &Value, browser: Option<&dyn RecoveryBrowser>, call: Invocation) -> Result<(), Error> {
+    pub fn uninstall_personal(
+        &self,
+        expected: &Value,
+        browser: Option<&dyn RecoveryBrowser>,
+        call: Invocation,
+    ) -> Result<(), Error> {
         self.remove_installed(expected, false, browser, call)
     }
 
-    fn remove_installed(&self, expected: &Value, official: bool, browser: Option<&dyn RecoveryBrowser>, call: Invocation) -> Result<(), Error> {
+    fn remove_installed(
+        &self,
+        expected: &Value,
+        official: bool,
+        browser: Option<&dyn RecoveryBrowser>,
+        call: Invocation,
+    ) -> Result<(), Error> {
         let key = expected["key"].as_str().ok_or(Error::Config)?;
         let _lock = self.lock(true, &call)?;
         let snapshot = InstallJournal::capture(&self.root, key).map_err(|_| Error::Storage)?;
@@ -321,6 +486,7 @@ impl SourceCatalog {
         self.sessions
             .partition(key, Purpose::Source)?
             .invalidate()?;
+        self.warm.invalidate(key);
         snapshot
             .commit(&self.root, None, None, None, domains(&manifest), browser)
             .map_err(|_| Error::Storage)

@@ -59,7 +59,7 @@ private val sectionNames = mapOf("market" to "市场排行榜","site" to "站点
 private fun RankingChoice(value: String, choices: Map<String,String>, choose: (String)->Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick={expanded=true}) { Text(choices[value].orEmpty()) }
+        ParkMenuChip(choices[value].orEmpty(), false, { expanded = true })
         DropdownMenu(expanded, { expanded=false }) {
             choices.forEach { (id,label) ->
                 DropdownMenuItem(text={Text(label)},onClick={expanded=false;choose(id)})
@@ -156,9 +156,9 @@ internal fun Rankings(store: ProgressStore, prefs: ReaderPreferences, sites: Lis
         else SiteBrowser(store,prefs,site,work,preview,initialSearch=query) { preview=it;work=it.getString("id") }
         return
     }
-    if(saveFailed)Text(prefs.tr("保存失败，请重试"),Modifier.padding(horizontal=12.dp))
+    if(saveFailed)Text(prefs.tr("保存失败，请重试"),Modifier.padding(horizontal = ParkGap.page))
     if(settings){
-        Text(prefs.tr("详情站点"),Modifier.padding(12.dp))
+        Text(prefs.tr("详情站点"),Modifier.padding(horizontal = ParkGap.page, vertical = ParkGap.m))
         val details=mapOf("" to prefs.tr("源站优先"))+detailSites.associate { it.getString("key") to it.getString("name") }
         RankingChoice(detailPreference.takeIf { it in details }.orEmpty(),details) { choice ->
             edit({ state ->
@@ -166,7 +166,7 @@ internal fun Rankings(store: ProgressStore, prefs: ReaderPreferences, sites: Lis
                 if(choice.isBlank())values.remove(active.category) else values.put(active.category,choice)
             }) {settings=false}
         }
-        Text(prefs.tr("搜索站点"),Modifier.padding(12.dp))
+        Text(prefs.tr("搜索站点"),Modifier.padding(horizontal = ParkGap.page, vertical = ParkGap.m))
         val choices=mapOf("" to prefs.tr("全部"),"preferred" to prefs.tr("域首选项")) +
             searches.associate { it.getString("key") to it.getString("name") }
         RankingChoice(searchPreference.takeIf { it in choices }.orEmpty(),choices) { choice ->
@@ -176,7 +176,7 @@ internal fun Rankings(store: ProgressStore, prefs: ReaderPreferences, sites: Lis
     }
     key(active.id) {
         if(work==null) {
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.pageGutter().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 RankingChoice(active.category,categories.associateWith { prefs.tr(domainNames[it] ?: it) }) {
                     select(chooseBoard(all,saved,it))
                 }
@@ -193,9 +193,10 @@ internal fun Rankings(store: ProgressStore, prefs: ReaderPreferences, sites: Lis
                     select(available.first{it.id==id})
                 }
                 SearchVisibilityOptions(prefs,showBlocked,false,{ showBlocked=it })
-                TextButton(onClick={settings=true}){Text(prefs.tr("排行榜配置"))}
+                ParkTool(prefs.tr("排行榜配置"), R.drawable.tune) { settings = true }
             }
-            if(active.metric.isNotBlank())Text(active.metric,Modifier.padding(horizontal=16.dp))
+            if(active.metric.isNotBlank())Text(active.metric, Modifier.padding(horizontal = ParkGap.page, vertical = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         RankingResults(store,prefs,active,work,preview,displaySites,showBlocked,onOptions={ values ->
             edit({ state -> rememberBoard(state,active);state.group("options").put(active.id,values) })

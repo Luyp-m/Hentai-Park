@@ -163,6 +163,8 @@ return { browser: {
 
 站點設定中的 `siteUserAgent`、`siteRequestHeaders` 和 `siteCookieImport` 由用戶端保留。外掛無需宣告這些欄位，也無法透過 `this.config` 讀取它們。
 
+Android 瀏覽器請求會套用支援的站點自訂請求標頭，並拒絕自動重新導向，避免標頭洩漏至其他來源。瀏覽器禁止腳本設定的標頭會產生設定錯誤。站點視窗只在首次導覽附加這些標頭，帶有自訂標頭的跨主機重新導向會遭到阻擋。
+
 `feeds[].options`、`searchFilters`、`settings` 使用同一種格式：
 
 ```js
@@ -337,6 +339,10 @@ async resolveGameResource(workId, resourceId, channelId) {}
 
 `interaction(workId, {type, value}) → [{type, value, canUnset?}]` · `type: like | favorite | rating`
 
+- `favorites({folder?, page, cursor?}) → {items, hasNext, cursor?}` 依帳號分頁讀取。省略夾 ID 時讀取全部收藏。
+- `favoriteFolders() → [{id, name}]` 傳回夾名和字串 ID。
+- `favoriteTarget: true` · `interaction(workId, {type: 'favorite', value: true, folder})` 與互動方法一起宣告後，可指定分類寫入。伺服器確認後，收藏狀態必須傳回相同的 `folder`。
+
 `detail.relatedSections` 依實際關係分組。`related(workId, {page, cursor})` 回傳 `WorkPage`，游標不得含憑證。`resolveLink(id)` 僅解析本站已宣告的分享連結，回傳正式作品 ID。
 
 ### 列表：`feed` / `search`
@@ -434,6 +440,8 @@ async textChapter(id, chapterId) {
 ### 線上遊戲: `onlineGame`
 
 線上遊戲外掛宣告 `type: 'game', category: 'onlineGame'`，作品填寫 `mediaKind: 'game'`。使用者開始遊玩時，`onlineGame(workId)` 回傳 `{kind: 'html', url, storageId?}`；Flash 回傳 `{kind: 'flash', url, player, storageId?}`，`url` 是 SWF，`player` 是同主機的 Ruffle 腳本。網址須為不含憑證、使用 443 埠的 HTTPS。`storageId` 是站點內穩定的作品識別碼；省略時使用 workId，不得包含憑證。
+
+Web 可透過選填的 `resourceDomains` 宣告最多 32 個遊戲子資源網域。此清單僅授權載入資源，主頁面與 iframe 繼續使用既有的導覽權限。
 
 
 ### 遊戲：`gameResources` / `resolveGameResource`
@@ -763,3 +771,5 @@ liveChatEvent(state, event) {
 ## 酒館
 
 酒館來源宣告 `type: 'tavern', category: 'tavern'`，列表作品填寫 `mediaKind: 'tavern'` 和 `tavernKind: 'character' | 'lorebook'`。實作 `tavernAsset(id)` 會自動匯出同名能力：回傳完整 JSON 物件 `{kind, format: 'json', data}`，或含標準卡片中繼資料的 PNG `{kind: 'character', format: 'png', url}`。下載位址與每次重新導向必須是宣告域內無憑據的公開 HTTPS；資源上限 12 MiB。不可回傳只有封面的圖片或執行外部腳本。
+
+共用 Rust 服務的用戶端和 Web 服務端也接受角色卡 `{kind: 'character', format: 'charx', url}`。用戶端讀取封裝根目錄的 `card.json`，並存為 JSON 角色卡。用戶端將最多 192 MiB 的封裝寫入暫存檔。解壓後的角色卡上限為 12 MiB。

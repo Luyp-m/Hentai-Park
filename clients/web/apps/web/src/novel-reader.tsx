@@ -1,3 +1,5 @@
+import { ownMediaControls } from './media-session.js';
+import { uuid } from './uuid.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { confirmAction, showToast } from '@hentai-park/design-system';
@@ -8,6 +10,7 @@ import { novelSpeechPosition, novelSpeechSegment, safeTextOffset as safeOffset, 
 import { usePreferences, useWakeLock } from './preferences.js';
 import { ReaderOrientation } from './reader-orientation.js';
 import { ReaderTools } from './reader-tools.js';
+import { NovelNoteEditor } from './novel-note-editor.js';
 import { useReadingChrome } from './reading-chrome.js';
 
 interface NovelReaderProps {
@@ -368,11 +371,17 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
     }
     let frame = 0;
     let last = 0;
+    let fractionalPixels = 0;
     const tick = (time: number) => {
       if (!document.hidden) {
         if (last) {
           manualScroll.current = true;
-          window.scrollBy(0, (Number(p.novelAutoScroll) * Math.min(time - last, 100)) / 1000);
+          fractionalPixels += (Number(p.novelAutoScroll) * Math.min(time - last, 100)) / 1000;
+          const pixels = Math.floor(fractionalPixels);
+          if (pixels > 0) {
+            window.scrollBy({ top: pixels, behavior: 'instant' });
+            fractionalPixels -= pixels;
+          }
         }
         last = time;
         if ((root.current?.getBoundingClientRect().bottom ?? Infinity) < innerHeight) {
@@ -420,9 +429,9 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
     const a = point(range.startContainer, range.startOffset);
     const b = point(range.endContainer, range.endOffset);
     if (a === undefined || b === undefined || a === b) return undefined;
-    const start = Math.min(a, b);
-    const end = Math.max(a, b);
-    return { offset: safeOffset(body, start), endOffset: safeOffset(body, end), quote: body.slice(start, end) };
+    const start = safeOffset(body, Math.min(a, b));
+    const end = safeOffset(body, Math.max(a, b));
+    return end > start ? { offset: start, endOffset: end, quote: body.slice(start, end) } : undefined;
   }, [body, offsets]);
 
   useEffect(() => {
@@ -440,8 +449,8 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
       setNotice(t('请先选择正文中的文字。'));
       return;
     }
-    const offset = selection?.offset ?? current.current;
-    const endOffset = selection?.endOffset ?? Math.min(body.length, offset + 100);
+    const offset = selection?.offset ?? safeOffset(body, current.current);
+    const endOffset = selection?.endOffset ?? safeOffset(body, offset + 100);
     setBusy(true);
     setNotice('');
     try {
@@ -453,7 +462,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
           quote: body.slice(offset, endOffset),
           note: noteText,
           bookmark,
-          requestKey: crypto.randomUUID(),
+          requestKey: uuid(),
         }),
       });
       await refresh();
@@ -486,7 +495,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
       if (!note) throw Error(t('标注已变化，请刷新后重试。'));
       await request('/api/v1/novel-notes/' + encodeURIComponent(id), {
         method: 'DELETE',
-        body: JSON.stringify({ version: note.version, requestKey: crypto.randomUUID() }),
+        body: JSON.stringify({ version: note.version, requestKey: uuid() }),
       });
       await refresh();
     } catch (error) {
@@ -520,12 +529,19 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
     };
     document.addEventListener('visibilitychange', hidden);
     window.addEventListener('pagehide', stopSpeech);
+    window.addEventListener('hp:stop-narration', stopSpeech);
     return () => {
       document.removeEventListener('visibilitychange', hidden);
       window.removeEventListener('pagehide', stopSpeech);
+      window.removeEventListener('hp:stop-narration', stopSpeech);
       stopSpeech();
     };
   }, [stopSpeech, p.voiceBackgroundPlayback]);
+
+  useEffect(() => {
+    if (!speaking) return;
+    return ownMediaControls({pause:stopSpeech, stop:stopSpeech});
+  }, [speaking, stopSpeech]);
 
   const speak = () => {
     setNoticeTarget('controls');
@@ -541,18 +557,6 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
     const generation = ++speechGeneration.current;
     speechActive.current = true;
     setSpeaking(true);
-    if ('mediaSession' in navigator) {
-      try {
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: reader.title ?? '',
-          artist: reader.workTitle ?? 'HentaiPark',
-        });
-        navigator.mediaSession.setActionHandler('pause', stopSpeech);
-        navigator.mediaSession.setActionHandler('stop', stopSpeech);
-      } catch {
-        /* Optional MediaSession */
-      }
-    }
     const updatePos = (offset: number) => {
       if (generation !== speechGeneration.current || !alive.current) return;
       const next = safeOffset(body, offset);
@@ -600,7 +604,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
     try {
       const result = await request<{ version: number }>('/api/v1/settings', {
         method: 'PATCH',
-        body: JSON.stringify({ settings: { novelSpeechRate: speechRate }, version: settingsVersion.current, requestKey: crypto.randomUUID() }),
+        body: JSON.stringify({ settings: { novelSpeechRate: speechRate }, version: settingsVersion.current, requestKey: uuid() }),
       });
       settingsVersion.current = result.version;
       setNotice(t('朗读速度已保存。'));
@@ -814,6 +818,8 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
               </button>
               <blockquote style={{ whiteSpace: 'pre-wrap' }}>{note.quote}</blockquote>
               {note.note ? <p>{note.note}</p> : null}
+              {!note.bookmark && <NovelNoteEditor key={path + '/' + note.id} path={path} note={note} disabled={busy}
+                onSaved={value=>setNotes(current=>current.map(row=>row.id===note.id?{...row,...value}:row))} reload={refresh}/>}
               <button className="chip danger-action" disabled={busy} onClick={() => void remove(note.id)}>
                 {t('删除此')}
                 {note.bookmark ? t('书签') : t('标注')}
@@ -912,7 +918,7 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
               </p>
               {bilingualAll && p.contentTranslationEnabled && paragraph.trim() ? (
                 <div className="novel-inline-translation">
-                  <TranslateText text={paragraph} automatic />
+                  <TranslateText text={paragraph} requested />
                 </div>
               ) : null}
             </div>
@@ -928,8 +934,13 @@ export function NovelReader({ reader, initialOffset, onOffsetChange }: NovelRead
           </button>
           <button
             type="button"
-            onClick={() => {
-              void navigator.clipboard.writeText(activeSelection.quote).then(() => showToast(t('已复制文字'), 'success'));
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(activeSelection.quote);
+                showToast(t('已复制文字'), 'success');
+              } catch {
+                showToast(t('复制失败，请重试'), 'danger');
+              }
             }}
           >
             {t('复制')}

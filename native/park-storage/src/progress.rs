@@ -273,9 +273,14 @@ impl Ledger {
         turn: PageTurn,
         cancelled: &impl Fn() -> bool,
     ) -> Result<ChapterProgress> {
-        self.turn_page_with_read_event(turn,cancelled).map(|(progress,_)|progress)
+        self.turn_page_with_read_event(turn, cancelled)
+            .map(|(progress, _)| progress)
     }
-    pub fn turn_page_with_read_event(&self,turn:PageTurn,cancelled:&impl Fn()->bool)->Result<(ChapterProgress,bool)> {
+    pub fn turn_page_with_read_event(
+        &self,
+        turn: PageTurn,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<(ChapterProgress, bool)> {
         if turn.page_index < 0 || turn.page_index >= turn.page_count || turn.updated_ms < 0 {
             return Err(Error::InvalidProgress);
         }
@@ -284,14 +289,14 @@ impl Ledger {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let key = &turn.key;
         let old = lookup(&tx, self.layout, key)?;
-        let already_read=old.as_ref().is_some_and(|row| row.read);
+        let already_read = old.as_ref().is_some_and(|row| row.read);
         if let Some(old) = old {
             if old.page_updated_ms >= Some(turn.updated_ms) {
                 return if old.page_updated_ms == Some(turn.updated_ms)
                     && old.page_index == turn.page_index
                     && old.page_count == turn.page_count
                 {
-                    Ok((old,false))
+                    Ok((old, false))
                 } else {
                     Err(Error::Conflict)
                 };
@@ -324,7 +329,10 @@ impl Ledger {
                 turn.page_count
             ],
         )?;
-        Ok((commit_progress(tx, self.layout, key, cancelled)?,finished && !already_read))
+        Ok((
+            commit_progress(tx, self.layout, key, cancelled)?,
+            finished && !already_read,
+        ))
     }
     pub fn save_position(
         &self,
@@ -445,6 +453,9 @@ page_history: "INSERT INTO history(source,work_id,time,chapter_id,chapter_title,
 set_position: "INSERT INTO chapters(source,work_id,chapter_id,title,position,duration,position_updated_at,read,date_read) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,CASE WHEN ?8 THEN ?7 END)
             ON CONFLICT(source,work_id,chapter_id) DO UPDATE SET position=excluded.position,duration=CASE WHEN excluded.duration>0 THEN excluded.duration ELSE chapters.duration END,
             position_updated_at=excluded.position_updated_at,read=chapters.read OR excluded.read,date_read=COALESCE(chapters.date_read,excluded.date_read)",
+// 详情可能先创建只有访问时间的行；首次播放器检查点可补齐它，但不倒退访问排序或覆盖较新的实际进度。
 position_history: "INSERT INTO history(source,work_id,time,chapter_id,chapter_title,position) VALUES(?1,?2,?3,?4,?5,?6)
-            ON CONFLICT(source,work_id) DO UPDATE SET time=excluded.time,chapter_id=excluded.chapter_id,chapter_title=excluded.chapter_title,position=excluded.position,page=0,page_count=0 WHERE excluded.time>=history.time",
+            ON CONFLICT(source,work_id) DO UPDATE SET time=MAX(history.time,excluded.time),chapter_id=excluded.chapter_id,chapter_title=excluded.chapter_title,position=excluded.position,page=0,page_count=0
+            WHERE excluded.time>=history.time OR (history.chapter_id IS NULL AND history.chapter_title IS NULL
+              AND history.page=0 AND history.page_count=0 AND history.position IS NULL)",
 };

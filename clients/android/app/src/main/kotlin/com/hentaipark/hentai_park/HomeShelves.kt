@@ -1,22 +1,27 @@
 package com.hentaipark.hentai_park
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
@@ -73,15 +78,16 @@ internal fun LoadHomeSites(home: HomeShelves, prefs: ReaderPreferences, active: 
         if (!active || home.catalog != null) return@LaunchedEffect
         home.failed = false
         try {
-            home.catalog = JSONArray(sourceCall(context,prefs.proxy) { s,r -> s.discoverySources(r) }).objects()
+            home.catalog = sourceCall(context,prefs.proxy) { s,r -> JSONArray(s.discoverySources(r)).objects() }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { home.failed = true }
     }
 }
 
 internal fun LazyListScope.homeShelves(home: HomeShelves, store: ProgressStore, prefs: ReaderPreferences,
-                                      domain: String, active: Boolean, enter: (String) -> Unit, open: (String,JSONObject?) -> Unit,
-                                      album: (JSONObject,JSONObject)->Unit, directory: () -> Unit) {
+                                      domain: String, active: Boolean, progress: WorkCardProgress, changed: () -> Unit,
+                                      enter: (String) -> Unit, open: (String,JSONObject?) -> Unit,
+                                      directory: () -> Unit) {
     val catalog = home.catalog
     if (catalog == null) {
         item { if (home.failed) Failure("站点加载失败，请重试",prefs::tr) { home.revision++ } else LinearProgressIndicator(Modifier.fillMaxWidth()) }
@@ -100,18 +106,35 @@ internal fun LazyListScope.homeShelves(home: HomeShelves, store: ProgressStore, 
         val sites = grouped[category].orEmpty()
         if (sites.isEmpty()) continue
         val expanded = category in prefs.expandedDomains
-        if (domain.isEmpty()) item(key="domain/$category") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(prefs.tr(domainNames.getValue(category)),Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontFamily=FontFamily.Serif)
-                val choices = configurable[category].orEmpty()
-                if (choices.isNotEmpty()) FeaturedSite(home,prefs,choices)
-                if (sites.size > 1) ShelfToggle(prefs,category,true,expanded)
-                TextButton(onClick={ enter(category) }) { Text(prefs.tr("进入域")) }
+        if (domain.isEmpty()) item(key="domain/$category", contentType = "domain") {
+            Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = prefs.tr(domainNames.getValue(category)),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val choices = configurable[category].orEmpty()
+                    if (choices.isNotEmpty()) FeaturedSite(home, prefs, choices)
+                    if (sites.size > 1) ShelfToggle(prefs, category, true, expanded)
+                    ParkTool(prefs.tr("进入域")) { enter(category) }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                )
             }
         }
         val visible = if (domain.isNotEmpty() || expanded) sites else sites.take(1)
-        items(visible, key={ "site/"+it.getString("key") }) { site ->
-            HomeShelf(home,store,prefs,site,active,open,album)
+        items(visible, key={ "site/"+it.getString("key") }, contentType = { "site" }) { site ->
+            HomeShelf(home,store,prefs,site,active,progress,changed,open)
         }
         count += visible.size
     }
@@ -136,7 +159,11 @@ private fun FeaturedSite(home: HomeShelves, prefs: ReaderPreferences, sites: Lis
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     IconButton(onClick={choosing=true}) {
-        Icon(painterResource(R.drawable.tune), prefs.tr("选择展示站点"))
+        Icon(
+            painterResource(R.drawable.tune),
+            prefs.tr("选择展示站点"),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
     if (!choosing) return
     AlertDialog(onDismissRequest={if(!saving) choosing=false}, title={Text(prefs.tr("选择展示站点"))}, text={
@@ -170,8 +197,10 @@ private fun FeaturedSite(home: HomeShelves, prefs: ReaderPreferences, sites: Lis
 }
 
 @Composable
-private fun ShelfToggle(prefs: ReaderPreferences, id: String, domain: Boolean, selected: Boolean) {
+private fun ShelfToggle(prefs: ReaderPreferences, id: String, domain: Boolean, selected: Boolean,
+                        siteName: String = "") {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var failed by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     val action = if (domain) {
@@ -179,48 +208,90 @@ private fun ShelfToggle(prefs: ReaderPreferences, id: String, domain: Boolean, s
     } else if (selected) "隐藏该站点的作品并停止自动加载" else "显示该站点的作品并自动加载"
     val run = {
         saving = true
+        val targetVisible = !selected
         scope.launch {
-            try { prefs.toggleHomeSection(id,domain); failed=false }
-            catch (_: StorageException) { failed=true }
-            finally { saving=false }
+            try {
+                prefs.toggleHomeSection(id, domain)
+                failed = false
+                if (!domain) {
+                    val toastText = prefs.tr(
+                        if (targetVisible) "显示该站点的作品并自动加载"
+                        else "隐藏该站点的作品并停止自动加载"
+                    )
+                    android.widget.Toast.makeText(context, toastText, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            } catch (_: StorageException) {
+                failed = true
+            } finally {
+                saving = false
+            }
         }
         Unit
     }
-    if (domain) TextButton(onClick=run,enabled=!saving) { Text(prefs.tr(if(selected) "收起" else "展开")) }
-    else IconButton(onClick=run,enabled=!saving) {
-        Icon(painterResource(if(selected) R.drawable.visibility else R.drawable.visibility_off),prefs.tr(action))
+    if (domain) {
+        ParkTool(prefs.tr(if (selected) "收起" else "展开"), enabled = !saving, onClick = run)
+    } else {
+        IconButton(onClick = run, enabled = !saving) {
+            Icon(
+                painterResource(if (selected) R.drawable.visibility else R.drawable.visibility_off),
+                "$siteName · ${prefs.tr(action)}",
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
-    if (failed) Text(prefs.tr("保存失败，请重试"))
+    if (failed) Text(prefs.tr("保存失败，请重试"), style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
 private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPreferences, site: JSONObject,
-                      active: Boolean, open: (String,JSONObject?) -> Unit, album:(JSONObject,JSONObject)->Unit) {
+                      active: Boolean, progress: WorkCardProgress, changed: () -> Unit, open: (String,JSONObject?) -> Unit) {
     val id = site.getString("key")
+    val name = site.optString("name", id)
     val visible = id !in prefs.hiddenHomeSources
     val arguments = remember(site) { site.entryArguments() }
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp,end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        SiteMark(id,site,prefs,24.dp)
-        Text(site.optString("name",id),Modifier.weight(1f).padding(start=8.dp),style=MaterialTheme.typography.titleSmall)
-        ShelfToggle(prefs,id,false,visible)
-        if(visible && !prefs.dataSaver && site.optBoolean("album") && arguments!=null) {
-            TextButton(onClick={
-                val args=JSONArray(arguments)
-                album(site,JSONObject().put("feed",args.getString(0)).put("options",args.getJSONObject(1).getJSONObject("options")))
-            }) { Text(prefs.tr("相册")) }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = ParkGap.page, end = ParkGap.iconEdge),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f).clickable(role = Role.Button) { open(id, null) }.heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(Modifier.clearAndSetSemantics {}) { SiteMark(id, site, prefs, 20.dp) }
+            Text(
+                text = name,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(prefs.tr("进入"), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(painterResource(R.drawable.settings_next), null, Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        TextButton(onClick={open(id,null)}) { Text(prefs.tr("进入")) }
+        if (!prefs.dataSaver && arguments != null) ShelfToggle(prefs, id, false, visible, name)
     }
     LaunchedEffect(visible) { if (!visible) home.previews.remove(id) }
     if (prefs.dataSaver || !visible || arguments == null) return
     val context = LocalContext.current
-    val session = remember(id, arguments, prefs.proxy, home.revision) {
+    val session = remember(home, id, arguments, prefs.proxy, home.revision) {
         home.previews[id]?.takeIf { it.arguments == arguments && it.proxy == prefs.proxy }
-            ?: HomeFeed(arguments,prefs.proxy).also { home.previews[id] = it }
+            ?: HomeFeed(arguments, prefs.proxy, store.takeUnless { prefs.incognito }).also { home.previews[id] = it }
     }
     val position = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val retry = { scope.launch { session.load(context,id,retry=true) }; Unit }
+    val siteReader = rememberSiteReader(prefs)
+    suspend fun load(retry: Boolean = false) {
+        session.load(context, id, retry, siteReader) {
+            // 实时首屏重排后，未滑动过的列表应从新首项开始，不能追随旧首项滚到尾部。
+            if (!position.isScrollInProgress && !position.canScrollBackward) position.requestScrollToItem(0)
+        }
+    }
+    val retry = { scope.launch { load(retry = true) }; Unit }
     val rows by remember(session,home.showBlocked,prefs.filterJson) {
         derivedStateOf {
             if (home.showBlocked || !prefs.hasBlockRules) session.items.toList()
@@ -234,15 +305,15 @@ private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPref
         snapshotFlow {
             val layout = position.layoutInfo
             val last = layout.visibleItemsInfo.lastOrNull()
-            val nearEnd = rows.isEmpty() || (last != null && last.index >= rows.lastIndex &&
+            val nearEnd = session.needsRefresh || rows.isEmpty() || (last != null && last.index >= rows.lastIndex &&
                 last.offset + last.size - layout.viewportEndOffset < layout.viewportSize.width / 2)
             Triple(position.firstVisibleItemIndex,rows.size,nearEnd)
         }.collect { (index,_,nearEnd) ->
             if (index != first) { first=index; fills=0 }
-            if (nearEnd && fills < 3) { fills++; session.load(context,id) }
+            if (nearEnd && fills < 3) { fills++; load() }
         }
     }
-    var images by remember { mutableStateOf<SourceImages?>(null) }
+    var images by remember(session) { mutableStateOf<SourceImages?>(null) }
     val needsImages by remember(session) {
         derivedStateOf { session.items.any { it.optString("cover").startsWith("https://") } }
     }
@@ -255,49 +326,141 @@ private fun HomeShelf(home: HomeShelves, store: ProgressStore, prefs: ReaderPref
         catch (_: SourceFailure) { images=null }
         finally { images?.close(); images=null }
     }
-    session.error?.let { Failure(it,prefs::tr,retry) }
     if (rows.isEmpty()) {
-        if (session.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        else if (session.error==null) Failure("暂时没有内容",prefs::tr,retry)
+        when {
+            session.error != null -> Failure(requireNotNull(session.error), prefs::tr, retry)
+            session.restoring -> WorkShelfSkeleton(site, prefs, reserveOnly = true)
+            session.loading || (session.needsRefresh && !session.automaticPaused) -> WorkShelfSkeleton(site, prefs)
+            else -> Failure("暂时没有内容", prefs::tr, retry)
+        }
     } else {
-        SiteWorkShelf(site, rows, images, prefs, home.translation.enabled(prefs), wide=200.dp,
-            position=position,tail={
-                if (session.more || session.error!=null) item("tail/$id") {
-                    Box(Modifier.width(112.dp),contentAlignment=Alignment.Center) {
-                        if (session.loading) CircularProgressIndicator()
-                        else OutlinedButton(onClick=retry) { Text(prefs.tr(if(session.error==null) "加载更多" else "重试")) }
+        SiteWorkShelf(
+            store = store, catalog = home.catalog.orEmpty(), progress = progress, changed = changed,
+            openExisting = { source, work -> open(source, JSONObject().put("id", work)) },
+            site = site,
+            rows = rows,
+            images = images,
+            prefs = prefs,
+            translated = home.translation.enabled(prefs),
+            position = position,
+            initialBatch = remember(session) { derivedStateOf { session.items.take(session.firstBatchSize) } }.value,
+            tail = {
+                if (session.more || session.error != null) item("tail/$id") {
+                    Box(Modifier.width(104.dp).padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                        if (session.loading) CircularProgressIndicator(Modifier.size(24.dp))
+                        else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            session.error?.let { Text(prefs.tr(it), style = MaterialTheme.typography.bodySmall) }
+                            OutlinedButton(onClick = retry) {
+                                Text(prefs.tr(if (session.error == null) "加载更多" else "重试"))
+                            }
+                        }
                     }
                 }
-            }) { open(id,it) }
+            },
+        ) { open(id, it) }
     }
 }
 
 @Composable
-internal fun SiteWorkShelf(site: JSONObject, rows: List<JSONObject>, images: SourceImages?, prefs: ReaderPreferences,
-    translated: Boolean, wide: androidx.compose.ui.unit.Dp = 160.dp, narrow: androidx.compose.ui.unit.Dp = 112.dp,
-    position: LazyListState = rememberLazyListState(), tail: LazyListScope.() -> Unit = {},
-    open: (JSONObject) -> Unit) {
-    LazyRow(state=position,contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp),
-        verticalAlignment=Alignment.CenterVertically) {
-        items(rows,key={it.getString("id")}) { row ->
-            val title=row.optString("title")
-            val kind = site.optString("type")
-            val live = site.optString("category") == "live"
-            val aspect = row.optDouble("coverAspect").takeIf { it.isFinite() && it > 0 }?.toFloat()
-                ?: if (live || kind == "video") 16f/9 else .7f
-            Column(Modifier.width(if(aspect > 1) wide else narrow).clickable { open(row) }.padding(vertical=6.dp)) {
-                val cover=row.optString("cover")
-                val frame = Modifier.fillMaxWidth().aspectRatio(aspect.coerceIn(.45f,2.4f)).clip(MaterialTheme.shapes.small)
-                if (cover.startsWith("https://")) OnlinePicture(images,cover,title,prefs,cover=true,
-                    sourceBlurred=row.optBoolean("coverBlurred"),modifier=frame)
-                else CoverPlaceholder(kind, if(live) title else null, frame)
-                if (!live) {
-                    Spacer(Modifier.height(4.dp))
-                    RemoteText(title,translated,prefs,
-                        style=MaterialTheme.typography.bodyMedium.copy(fontFamily=FontFamily.Serif),maxLines=2)
+internal fun WorkShelfSkeleton(site: JSONObject, prefs: ReaderPreferences, reserveOnly: Boolean = false) {
+    val category = site.optString("category")
+    val aspect = coverFrameAspect(site.optString("type"), category)
+    val fontScale = LocalConfiguration.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        val columns = adaptiveGridColumns(maxWidth.value.toInt(), fontScale, prefs.gridColumns, aspect > 1f)
+        val width = shelfWidth(maxWidth, columns)
+        if (reserveOnly) {
+            // 读取本地首屏时保留版位，避免显示骨架后立刻切回已有内容。
+            val text = if (category == "live") 0.dp else 32.dp * fontScale
+            Spacer(Modifier.height(width / aspect + text))
+        } else ShelfSkeletonRow(aspect, width, columns, category != "live")
+    }
+}
+
+private fun shelfWidth(available: Dp, columns: Int): Dp =
+    ((available - ParkGap.page * 2 - ParkGap.s * (columns - 1)) / columns).coerceAtLeast(48.dp)
+
+@Composable
+internal fun SiteWorkShelf(
+    store: ProgressStore,
+    catalog: List<JSONObject>,
+    progress: WorkCardProgress,
+    changed: () -> Unit,
+    openExisting: (String, String) -> Unit,
+    site: JSONObject,
+    rows: List<JSONObject>,
+    images: SourceImages?,
+    prefs: ReaderPreferences,
+    translated: Boolean,
+    initialBatch: List<JSONObject> = rows,
+    position: LazyListState = rememberLazyListState(),
+    tail: LazyListScope.() -> Unit = {},
+    open: (JSONObject) -> Unit,
+) {
+    val configuration = LocalConfiguration.current
+    val fontScale = configuration.fontScale
+    val kind = site.optString("type")
+    val category = site.optString("category")
+    val live = category == "live"
+    val source = site.getString("key")
+    val shelfAspect = remember(initialBatch, kind) { siteGridAspect(initialBatch, kind) }
+    var selected by remember(source) { mutableStateOf<JSONObject?>(null) }
+    selected?.let { row ->
+        BrowseWorkActions(store, prefs, site, catalog, row, progress, { selected = null }, changed, openExisting, open)
+    }
+    val translatedActive = translated && !live
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = adaptiveGridColumns(maxWidth.value.toInt(), fontScale, prefs.gridColumns, shelfAspect > 1f)
+        val width = shelfWidth(maxWidth, columns)
+        val titleStyle = if (shelfAspect > 1f && columns <= 2) {
+            MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Serif)
+        } else {
+            MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Serif)
+        }
+        LazyRow(
+            state = position,
+            modifier = Modifier.fillMaxWidth().pageGutter(),
+            horizontalArrangement = Arrangement.spacedBy(ParkGap.s),
+            verticalAlignment = Alignment.Top,
+        ) {
+            items(rows, key = { it.getString("id") }) { row ->
+                val title = row.optString("title")
+                val duration = row.optString("duration").ifBlank { row.optString("length") }
+                val badge = if (live) "" else row.optString("badge")
+                val origin = rememberCoverOrigin(source, row)
+                Column(
+                    modifier = Modifier
+                        .width(width)
+                        .combinedClickable(
+                            onClick = { origin.capture(); open(row) },
+                            onLongClick = { selected = row },
+                        )
+                        .padding(bottom = 4.dp),
+                ) {
+                    WorkCoverBox(
+                        images = images,
+                        url = row.optString("cover"),
+                        title = title,
+                        kind = kind,
+                        prefs = prefs,
+                        aspect = shelfAspect,
+                        sourceBlurred = row.optBoolean("coverBlurred"),
+                        live = live,
+                        duration = duration,
+                        badge = badge,
+                        origin = origin,
+                        favorite = progress.isFavorite(source, row.getString("id")),
+                    )
+                    if (!live) {
+                        Spacer(Modifier.height(5.dp))
+                        RemoteText(title, translatedActive, prefs, style = titleStyle, maxLines = 2, minLines = 2, cardTitle = true)
+                        val meta = workCardMetadata(row, kind, category, prefs)
+                        if (meta.isNotBlank()) Text(meta, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
+            tail()
         }
-        tail()
     }
 }

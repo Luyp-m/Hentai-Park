@@ -2,8 +2,8 @@ use super::*;
 use crate::{ChapterImages, ChapterKey, ProgressStore};
 use park_media::{ImagePool, ImageTicket, Priority, RemoteImages, ResolvedImage, Route};
 use serde_json::{json, Value};
-use std::{fs::File, io::Read, path::Path};
 use sha2::{Digest, Sha256};
+use std::{fs::File, io::Read, path::Path};
 
 pub(super) fn page_identity(page: &Value) -> String {
     let entry = page["cacheKey"]
@@ -24,7 +24,9 @@ pub(super) const MAX_PENDING_COMIC: u64 = 16 * 1024 * 1024;
 pub(super) fn pending_comic(dir: &Path) -> Option<Value> {
     let file = crate::offline::asset(dir, "pending.json").ok()?;
     let file = File::open(file).ok()?;
-    if file.metadata().ok()?.len() > MAX_PENDING_COMIC { return None; }
+    if file.metadata().ok()?.len() > MAX_PENDING_COMIC {
+        return None;
+    }
     let value: Value = serde_json::from_reader(file.take(MAX_PENDING_COMIC)).ok()?;
     let pages = value["pages"].as_array()?;
     if pages.is_empty() || pages.len() > 100_000 || pages.iter().any(|page| !page.is_object()) {
@@ -66,17 +68,28 @@ impl RemoteChapter {
         let headers = self.headers.clone();
         let catalog = self.catalog.clone();
         let digest = self.digest.clone();
-        self.loader.load(&stable, strips, crop, Route { host, browser_session: None }, priority, move |retry, token| {
+        let browser_session = page["url"]
+            .as_str()
+            .and_then(|url| self.loader.browser_session_for(url));
+        self.loader.load(&stable, strips, crop, Route { host, browser_session }, priority, move |retry, token| {
             if page["url"].as_str().is_some_and(|url| !url.is_empty()) {
                 return ResolvedImage::from_page(&page, &[&headers, &page["headers"]]);
             }
             let chapter = (key.chapter_id != "_").then_some(&key.chapter_id);
             let args = json!({"id":key.work_id,"chapterId":chapter,"index":index,"token":page["token"],"retry":retry});
-            let (_, reply) = catalog.invoke_installed(&key.source, "resolveImage", &[args],
-                Invocation::child(Duration::from_secs(45),token), Some(&digest)).map_err(|_| park_media::Error::Unavailable)?;
-            if reply["ok"] != true { return Err(park_media::Error::Unavailable); }
-            let resolved = &reply["value"];
-            ResolvedImage::from_page(resolved, &[&headers, &page["headers"], &resolved["headers"]])
+            let resolved = catalog.invoke_installed(&key.source, "resolveImage", &[args],
+                Invocation::child(Duration::from_secs(45),token), Some(&digest))
+                .map_err(SourceFailure::from)
+                .and_then(|(_, reply)| downloads::checked(reply))
+                .map_err(|failure| match failure {
+                    SourceFailure::Cancelled => park_media::Error::Cancelled,
+                    SourceFailure::ConfirmationRequired => park_media::Error::ConfirmationRequired,
+                    SourceFailure::FirewallBlocked => park_media::Error::FirewallBlocked,
+                    SourceFailure::Limit => park_media::Error::Limit,
+                    SourceFailure::Storage => park_media::Error::Storage,
+                    _ => park_media::Error::Unavailable,
+                })?;
+            ResolvedImage::from_page(&resolved, &[&headers, &page["headers"], &resolved["headers"]])
         })
     }
 }
@@ -107,25 +120,14 @@ impl SourceService {
     }
 
     fn remote_comic(
-        &self, store: &ProgressStore, key: ChapterKey, pages: Vec<Value>,
-        manifest: &Value, digest: String,
+        &self,
+        store: &ProgressStore,
+        key: ChapterKey,
+        pages: Vec<Value>,
+        manifest: &Value,
+        digest: String,
     ) -> Result<RemoteChapter> {
-        let domains = manifest["domains"]
-            .as_array()
-            .ok_or(SourceFailure::Unsupported)?
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        let loader = RemoteImages::new(
-            store.images.clone(),
-            self.routes.transport.clone(),
-            &self.routes.sessions,
-            &key.source,
-            domains,
-            self.routes.cache.clone(),
-            &manifest["imageDecrypt"],
-        )?;
+        let loader = self.remote_images(&key.source, store, manifest)?;
         Ok(RemoteChapter {
             pages,
             pool: store.images.clone(),
@@ -152,30 +154,57 @@ impl SourceService {
                 return self.open_pending_comic(&store, key, dir, pending, &request);
             }
         }
-        Ok(Arc::new(ChapterImages::remote(self.comic_pages(&store, key, &request)?)))
+        Ok(Arc::new(ChapterImages::remote(
+            self.comic_pages(&store, key, &request)?,
+        )))
     }
 }
 
 impl SourceService {
     fn open_pending_comic(
-        &self, store: &ProgressStore, key: ChapterKey, dir: PathBuf, pending: Value, request: &Request,
+        &self,
+        store: &ProgressStore,
+        key: ChapterKey,
+        dir: PathBuf,
+        pending: Value,
+        request: &Request,
     ) -> Result<Arc<ChapterImages>> {
-        let pages = pending["pages"].as_array().ok_or(SourceFailure::Unsupported)?;
-        let files = pages.iter().enumerate().map(|(index, page)| {
-            let current = download_page_name(index, page);
-            if accepts_legacy_page(&pending, index) && crate::offline::asset(&dir, &current).is_err() {
-                return format!("{:04}.img", index + 1);
-            }
-            current
-        }).collect();
-        let remote = self.catalog.manifest_with_digest(
-            &key.source, Invocation::child(Duration::from_secs(20), &request.cancelled),
-        ).ok().and_then(|(manifest, digest)| {
-            self.remote_comic(store, key.clone(), pages.clone(), &manifest, digest).ok()
-        });
+        let pages = pending["pages"]
+            .as_array()
+            .ok_or(SourceFailure::Unsupported)?;
+        let files = pages
+            .iter()
+            .enumerate()
+            .map(|(index, page)| {
+                let current = download_page_name(index, page);
+                if accepts_legacy_page(&pending, index)
+                    && crate::offline::asset(&dir, &current).is_err()
+                {
+                    return format!("{:04}.img", index + 1);
+                }
+                current
+            })
+            .collect();
+        let remote = self
+            .catalog
+            .manifest_with_digest(
+                &key.source,
+                Invocation::child(Duration::from_secs(20), &request.cancelled),
+            )
+            .ok()
+            .and_then(|(manifest, digest)| {
+                self.remote_comic(store, key.clone(), pages.clone(), &manifest, digest)
+                    .ok()
+            });
         request.check().map_err(|_| SourceFailure::Cancelled)?;
         Ok(Arc::new(ChapterImages::partial(
-            store, key.source, dir, self.routes.cache.clone(), pages, files, remote,
+            store,
+            key.source,
+            dir,
+            self.routes.cache.clone(),
+            pages,
+            files,
+            remote,
         )))
     }
 }

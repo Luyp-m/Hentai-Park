@@ -197,6 +197,8 @@ return { browser: {
 
 站点设置中的 `siteUserAgent`、`siteRequestHeaders` 和 `siteCookieImport` 由客户端保留。插件无需声明这些字段，也不能通过 `this.config` 读取它们。
 
+Android 浏览器请求会应用支持的站点自定义请求头，并拒绝自动重定向，避免将请求头带到其他来源。浏览器禁止脚本设置的请求头会产生配置错误。站点窗口只在首次导航附加这些请求头，带自定义头的跨主机重定向会被阻止。
+
 `feeds[].options`、`searchFilters`、`settings` 使用同一种格式：
 
 ```js
@@ -393,6 +395,10 @@ async resolveGameResource(workId, resourceId, channelId) {}
 
 ### 原站互动：`interaction`
 
+- `favorites({folder?, page, cursor?}) → {items, hasNext, cursor?}` 按账号分页读取。省略夹 ID 时读取全部收藏。
+- `favoriteFolders() → [{id, name}]` 返回夹名和字符串 ID。
+- `favoriteTarget: true` · `interaction(workId, {type: 'favorite', value: true, folder})` 与互动方法一起声明后，可指定分类写入。服务端确认后，收藏状态必须返回相同的 `folder`。
+
 声明方法后运行时导出 `capabilities.interaction: true`。`interaction(workId, {})` 只读当前登录账号的全部可用状态；用户选择具体项后调用 `interaction(workId, {type, value})` 写入。读写均返回非空数组 `[{type: 'like'|'favorite'|'rating', value, canUnset?}]`，同一类型不能重复，不能返回站点不支持的项。`like` 为原站点赞，`favorite` 为原站收藏或书签（X 书签即此类型），值为布尔值。原站单向点赞设置 `canUnset: false`，已点赞时隐藏取消操作。评分为 0.5 到 5 的半星值，无法可靠读取个人评分时返回 `null`，不能用站点平均分冒充个人评分。写入只修改指定类型，必须验证服务端结果，不能将请求发出当作成功。未登录或登录失效返回 `LOGIN_REQUIRED`；Cookie、CSRF 与原站接口规则在插件内处理，框架不保存凭证副本。应用内收藏独立保存在本地书库；原站是否利用互动数据改善推荐由原站决定。没有原站互动的匿名站点不实现此方法。
 
 ### 关联作品与分享链接
@@ -521,6 +527,8 @@ async textChapter(id, chapterId) {
 ### 在线游戏: `onlineGame`
 
 在线游戏插件声明 `type: 'game', category: 'onlineGame'`，作品填写 `mediaKind: 'game'`。`onlineGame(workId)` 在用户开始游玩时返回 `{kind: 'html', url, storageId?, navigationDomains?}`；Flash 返回 `{kind: 'flash', url, player, storageId?}`，其中 `url` 为 SWF，`player` 为同主机 Ruffle 脚本。地址必须是无凭据的 HTTPS，使用 443 端口。`storageId` 是站点内稳定的作品标识，省略时使用 workId；不得包含凭据。
+
+Web 可通过可选的 `resourceDomains` 声明最多 32 个游戏子资源域名。该列表仅授权加载资源，主页面和 iframe 继续使用既有的导航权限。
 
 
 ### 游戏：`gameResources` / `resolveGameResource`
@@ -864,3 +872,5 @@ liveChatEvent(state, event) {
 ## 酒馆
 
 酒馆源声明 `type: 'tavern', category: 'tavern'`，列表作品填写 `mediaKind: 'tavern'` 和 `tavernKind: 'character' | 'lorebook'`。实现 `tavernAsset(id)` 后运行时自动导出同名能力：返回 `{kind, format: 'json', data}`（完整 JSON 对象），或 `{kind: 'character', format: 'png', url}`（含标准卡片元数据的 PNG）。下载地址及每次重定向必须属于声明域的无凭据公网 HTTPS；资源上限 12 MiB。不要返回只有封面的图片或执行外部脚本。
+
+共享 Rust 客户端和 Web 服务端还支持角色卡 `{kind: 'character', format: 'charx', url}`。客户端从包内根目录读取 `card.json`，按 JSON 角色卡保存。客户端将最多 192 MiB 的压缩包写入临时文件。解压后的角色卡上限为 12 MiB。

@@ -80,8 +80,8 @@ import UniformTypeIdentifiers
       failures.removeValue(forKey: first)
     }
     switch reason {
-    case .Network: failures[id] = "网络连接失败"
-    case .Timeout: failures[id] = "下载超时"
+    case .Network, .Connection, .Dns: failures[id] = "网络连接失败"
+    case .Timeout, .ReceiveTimeout: failures[id] = "下载超时"
     case .Storage: failures[id] = "下载存储错误"
     case .LoginRequired: failures[id] = "需要登录"
     case .Configuration: failures[id] = "站点设置无效"
@@ -226,6 +226,12 @@ import UniformTypeIdentifiers
     refresh()
   }
 
+  func changeWiFiRule() {
+    // A worker that was admitted on cellular must stop before re-evaluating its new admission rule.
+    worker?.cancel()
+    refresh()
+  }
+
   func enqueueGame(_ resolved: ResolvedGameResource, key: [String], title: String, fallback: ProgressSession) async throws {
     let grant = resolved.links
     gameGrants[key] = grant
@@ -325,7 +331,7 @@ import UniformTypeIdentifiers
   private func scheduleRetry(_ id:LibraryWorkID,_ error:SourceFailure?) {
     retryOnce.remove(id)
     guard UserDefaults.standard.bool(forKey:"park.retryOnce"), !Task.isCancelled else { return }
-    switch error { case .Network,.Timeout: break; default: return }
+    switch error { case .Network,.Timeout,.ReceiveTimeout,.Dns,.Connection: break; default: return }
     if retryOnce.count < 128 { retryOnce.insert(id) }
   }
   func downloadChanged() { revision += 1 }
@@ -568,7 +574,7 @@ import UniformTypeIdentifiers
         Toggle(tr("受限网络降低并发"),isOn:Binding(get:{ !fullSpeed },set:{ fullSpeed = !$0; queue.refresh() }))
         ParkLink(title: tr("下载并发设置"), symbol: "slider.horizontal.3", tone: .indigo) { showLimits = true }
           .parkPanel(isPresented: $showLimits) {
-            DownloadLimitSettings(session: session, tr: tr, changed: queue.refresh)
+            DownloadLimitSettings(session: session, tr: tr, changed: queue.refresh, wifiChanged: queue.changeWiFiRule)
           }
         ParkLink(title: tr("导出文件"), symbol: "square.and.arrow.up", tone: .blue, action: showExports)
         ParkLink(title: tr("导入本地漫画"), symbol: "square.and.arrow.down", tone: .teal) { showImport = true }
@@ -965,8 +971,10 @@ import UniformTypeIdentifiers
   let session: ProgressSession
   let tr: (String) -> String
   let changed: () -> Void
+  let wifiChanged: () -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var values: [DownloadLimit: Int] = [:]
+  @State private var wifiOnly: Bool?
   @State private var saving = false
   @State private var failed = false
   @State private var reload = 0
@@ -984,6 +992,17 @@ import UniformTypeIdentifiers
       ParkSheetTitle(title: tr("下载并发设置"), closeLabel: tr("完成")) { dismiss() }.disabled(saving)
       Form {
       if values.isEmpty && !failed { ProgressView() }
+      if let current=wifiOnly {
+        Toggle(tr("仅在 Wi-Fi 下下载"),isOn:Binding(get:{current},set:{value in
+          guard !saving, value != current else { return }
+          saving=true
+          Task {
+            defer { saving=false }
+            do { try await session.setDownloadsOnlyOnWiFi(value);wifiChanged();wifiOnly=value;failed=false }
+            catch { failed=true }
+          }
+        })).disabled(saving)
+      }
       ForEach(DownloadLimit.allCases, id: \.self) { limit in
         if let current = values[limit] {
           Picker(label(limit), selection: Binding(get: { current }, set: { value in
@@ -1012,7 +1031,7 @@ import UniformTypeIdentifiers
     .padding(.top).padding(.horizontal).parkSheet(compact: true)
     .interactiveDismissDisabled(saving)
     .task(id: reload) {
-      do { values = try await session.downloadLimits(); failed = false }
+      do { values = try await session.downloadLimits(); wifiOnly=try await session.downloadsOnlyOnWiFi(); failed = false }
       catch { failed = true }
     }
   }

@@ -5,19 +5,25 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
@@ -129,12 +135,19 @@ internal object Dictionaries {
 @Composable
 internal fun SearchField(
     value: TextFieldValue, change: (TextFieldValue) -> Unit, sites: List<SuggestionSite>,
-    prefs: ReaderPreferences, showSource: Boolean, focusOnEntry: FocusRequester?=null, label:String="搜索", submit: (String, String?) -> Unit,
+    prefs: ReaderPreferences, showSource: Boolean, focusOnEntry: FocusRequester?=null,
+    label: String = "搜索", translatedHint: String? = null,
+    multilingualSearch: ((List<String>) -> Unit)? = null,
+    submit: (String, String?) -> Unit,
 ) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     var focused by remember { mutableStateOf(false) }
-    val term = value.text.takeIf { focused && value.composition?.collapsed != false && it.isNotBlank() && !it.last().isWhitespace() }
+    // 关闭授权时改变协程键，同时取消等待中的请求并清空旧候选。
+    val term = value.text.takeIf {
+        prefs.onlineSearchSuggestions && !prefs.incognito && focused &&
+            value.composition?.collapsed != false && it.isNotBlank() && !it.last().isWhitespace()
+    }
     val results = remember(term, sites) { mutableStateMapOf<String,List<Suggestion>>() }
     LaunchedEffect(results, term, sites) {
         val keyword = term?.trim() ?: return@LaunchedEffect
@@ -168,34 +181,95 @@ internal fun SearchField(
         focus.clearFocus()
         submit(keyword, site)
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(value, { clipboardError=null;change(it) }, singleLine = true, label = { Text(prefs.tr(label)) },
-            trailingIcon=if (showSource) ({
-                if (value.text.isEmpty()) TextButton(onClick={
-                    try {
-                        val clip=context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
-                        val word=clip?.takeIf { it.itemCount>0 }?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                        if (word.isEmpty()) clipboardError="剪贴板没有可粘贴的文字"
-                        else { change(TextFieldValue(word,androidx.compose.ui.text.TextRange(word.length)));search(word,null) }
-                    } catch (_: SecurityException) { clipboardError="无法读取剪贴板，请重试或使用系统粘贴菜单" }
-                }) { Text(prefs.tr("粘贴")) }
-                else IconButton(onClick={ change(TextFieldValue());clipboardError=null }) {
-                    Icon(androidx.compose.ui.res.painterResource(R.drawable.close_action),prefs.tr("清空"))
-                }
-            }) else null,
-            modifier = Modifier.weight(1f).then(focusOnEntry?.let { Modifier.focusRequester(it) } ?: Modifier)
+    val colors = MaterialTheme.colorScheme
+    val hintText = translatedHint ?: prefs.tr(label)
+    ParkSearchSurface(focused, Modifier.fillMaxWidth().padding(horizontal = ParkGap.page, vertical = 4.dp)) {
+        BasicTextField(
+            value = value,
+            onValueChange = { clipboardError = null; change(it) },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+            cursorBrush = SolidColor(colors.primary),
+            modifier = Modifier
+                .weight(1f)
+                .semantics { if (value.text.isNotEmpty()) contentDescription = hintText }
+                .then(focusOnEntry?.let { Modifier.focusRequester(it) } ?: Modifier)
                 .onFocusChanged { focused = it.isFocused },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { if (value.composition?.collapsed != false) search(value.text.trim(), null) }))
-        TextButton(onClick = { search(value.text.trim(), null) }) { Text(prefs.tr("搜索")) }
-    }
-    clipboardError?.let { Text(prefs.tr(it),Modifier.padding(horizontal=12.dp),color=MaterialTheme.colorScheme.error) }
-    val rows = buildList {
-        for (index in 0 until if (showSource) 10 else 20) for (site in sites) {
-            results[site.key]?.getOrNull(index)?.let { if (size < 20) add(it) }
+            keyboardActions = KeyboardActions(
+                onSearch = { if (value.composition?.collapsed != false) search(value.text.trim(), null) },
+            ),
+            decorationBox = { field ->
+                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
+                    if (value.text.isEmpty()) Text(
+                        text = hintText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = if (showSource) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    field()
+                }
+            },
+        )
+        if (showSource && value.text.isEmpty()) {
+            IconButton(
+                onClick = {
+                    try {
+                        val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
+                        val word = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                        if (word.isEmpty()) clipboardError = "剪贴板没有可粘贴的文字"
+                        else {
+                            change(TextFieldValue(word, androidx.compose.ui.text.TextRange(word.length)))
+                            search(word, null)
+                        }
+                    } catch (_: SecurityException) {
+                        clipboardError = "无法读取剪贴板，请重试或使用系统粘贴菜单"
+                    }
+                },
+            ) {
+                Icon(painterResource(R.drawable.paste_action), prefs.tr("粘贴"),
+                    Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+            }
+        } else if (value.text.isNotEmpty()) {
+            IconButton(onClick = { change(TextFieldValue()); clipboardError = null }) {
+                Icon(painterResource(R.drawable.close_action), prefs.tr("清空"), Modifier.size(18.dp))
+            }
+        }
+        if (multilingualSearch != null) {
+            KeywordTranslationButton(value.text.trim(), prefs) {
+                focus.clearFocus()
+                multilingualSearch(it)
+            }
+        }
+        if (multilingualSearch != null || showSource || value.text.isNotEmpty()) {
+            VerticalDivider(Modifier.height(20.dp), color = colors.outlineVariant)
+        }
+        IconButton(
+            enabled = value.composition?.collapsed != false,
+            onClick = { search(value.text.trim(), null) },
+        ) {
+            Icon(painterResource(R.drawable.search_action), prefs.tr("搜索"),
+                Modifier.size(22.dp), tint = colors.primary)
         }
     }
-    if (term != null && rows.isNotEmpty()) LazyColumn(Modifier.heightIn(max = 224.dp)) {
+    clipboardError?.let {
+        Text(
+            text = prefs.tr(it),
+            modifier = Modifier.padding(horizontal = ParkGap.page, vertical = 2.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.error,
+        )
+    }
+    if (term == null || results.isEmpty()) return
+    val rows = buildList<Suggestion> {
+        val pages = sites.mapNotNull { results[it.key]?.takeIf { page -> page.isNotEmpty() } }
+        for (index in 0 until if (showSource) 10 else 20) for (page in pages) {
+            page.getOrNull(index)?.let { add(it) }
+            if (size == 20) return@buildList
+        }
+    }
+    if (rows.isNotEmpty()) LazyColumn(Modifier.heightIn(max = 224.dp)) {
         items(rows) { item ->
             ListItem(headlineContent = { Text(item.label) },
                 supportingContent = item.subtitle.takeIf(String::isNotEmpty)?.let { { Text(it) } },

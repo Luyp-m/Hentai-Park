@@ -297,6 +297,7 @@ import UniformTypeIdentifiers
 }
 
 @MainActor private struct ChartResults: View {
+  @Environment(\.openURL) private var openURL
   let session: ProgressSession
   let library: SourceLibrary
   let chart: SiteChart
@@ -348,6 +349,9 @@ import UniformTypeIdentifiers
   @State private var saveData = true
   @State private var automatic = true
   @State private var refreshing = false
+  @State private var expanded=Set<String>()
+  @State private var revealBlocked=false
+  @State private var confirmReveal=false
   @State private var search: String?
   @State private var work: String?
   @State private var info: SiteWork?
@@ -366,6 +370,9 @@ import UniformTypeIdentifiers
           VerifiedChart(session:session,locale:locale,tr:tr,data:$verifiedData)
         }
         if !chart.metric.isEmpty { Text(chart.metric) }
+        Button(tr(revealBlocked ? "隐藏已屏蔽内容":"显示已屏蔽内容")) {
+          if revealBlocked { setReveal(false) } else { confirmReveal=true }
+        }.disabled(loading)
         HStack {
           if let definitions, !definitions.isEmpty { Button(tr("筛选")) { filters = true } }
           Spacer()
@@ -404,6 +411,11 @@ import UniformTypeIdentifiers
               else if chart.kind == "seller" { Text(row.title) }
               else { Button(row.title) { search = row.rankingKeyword } }
             }.font(.headline).buttonStyle(.plain).frame(minHeight:44)
+            if let description = row.description, !description.isEmpty {
+              Button(description) {
+                if !expanded.insert(row.id).inserted { expanded.remove(row.id) }
+              }.buttonStyle(.plain).lineLimit(expanded.contains(row.id) ? nil : 2)
+            }
             if let authors = row.authors, !authors.isEmpty {
               Label(authors.prefix(3).joined(separator:" · "),systemImage:"person").font(.caption).foregroundColor(.secondary)
             }
@@ -501,7 +513,7 @@ import UniformTypeIdentifiers
         }
         let reset = refreshing
         let result = try await prompt.perform {
-          try await session.chartPage(library, chart: chart, page: reset ? 1 : page, offset: reset ? 0 : offset, cursor: reset ? nil : cursor, values: values, confirmation: $0)
+          try await session.chartPage(library, chart: chart, page: reset ? 1 : page, offset: reset ? 0 : offset, cursor: reset ? nil : cursor, values: values, confirmation: $0, revealBlocked: revealBlocked)
         }
         try Task.checkCancellation()
         if reset { cancelCheck(); playableOnly = false; checks = [:]; resolvedOnly = false; localOnly = false; rows = []; offset = 0; page = 1; refreshing = false }
@@ -513,8 +525,12 @@ import UniformTypeIdentifiers
         cursor = result.cursor; more = result.hasNext; offset += result.receivedCount; page += 1
       } catch { if !Task.isCancelled { self.error = siteMessage(error) } }
     }.siteConfirmation(prompt, tr: tr)
+    .alert(tr("内容已屏蔽"), isPresented:$confirmReveal) {
+      Button(tr("取消"), role:.cancel) {}
+      Button(tr("继续")) { setReveal(true) }
+    }
     .parkPanel(isPresented: $filters) {
-      PluginFilterForm(localize: chart.localized, definitions: definitions ?? [], values: values, tr: tr) { next, _ in
+      PluginFilterForm(localize: chart.localized, definitions: definitions ?? [], values: values, tr: tr) { next, _, _, _ in
         let state = try await session.rememberChart(chart, values: next)
         saved(state); checks = [:]; cancelCheck(); playableOnly = false; resolvedOnly = false; localOnly = false; refreshing = false; values = next; page = 1; offset = 0; cursor = nil; rows = []; more = true; revision += 1
       }
@@ -571,6 +587,10 @@ import UniformTypeIdentifiers
     }
   }
 
+  private func setReveal(_ value:Bool){
+    revealBlocked=value;rows=[];expanded=[];page=1;offset=0;cursor=nil;more=true;refreshing=true;revision+=1
+  }
+
   private func configure(search: String? = nil, detail: String? = nil) {
     guard !committing else { return }
     committing = true
@@ -594,7 +614,10 @@ import UniformTypeIdentifiers
   var commonRules: [String: SiteCommonRule] = [:]
   var sharedDimensions: Set<String> = []
   @State var limits: [String: [String: String]] = [:]
-  let apply: ([String: PluginOptionValue], [String: [String: String]]) async throws -> Void
+  var allowsDates = false
+  @State var dates: ClosedRange<Date>? = nil
+  @State var remember: Bool? = nil
+  let apply: ([String: PluginOptionValue], [String: [String: String]], ClosedRange<Date>?, Bool?) async throws -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var active: String?
   @State private var choices: [SiteFilterQuery: [PluginOption.Choice]] = [:]
@@ -655,6 +678,22 @@ import UniformTypeIdentifiers
     VStack(spacing: 0) {
       ParkSheetTitle(title: tr("筛选"), closeLabel: tr("取消")) { dismiss() }.padding(.horizontal)
       List {
+        if allowsDates {
+          if let dates {
+            DatePicker(tr("开始日期"), selection: Binding(get: { dates.lowerBound }, set: {
+              self.dates = Calendar(identifier: .gregorian).startOfDay(for: $0)...dates.upperBound
+            }), in: ...dates.upperBound, displayedComponents: .date)
+            DatePicker(tr("结束日期"), selection: Binding(get: { dates.upperBound }, set: {
+              self.dates = dates.lowerBound...Calendar(identifier: .gregorian).startOfDay(for: $0)
+            }), in: dates.lowerBound..., displayedComponents: .date)
+            Button(tr("清除日期")) { self.dates = nil }
+          } else {
+            Button(tr("日期范围")) {
+              let today = Calendar(identifier: .gregorian).startOfDay(for: Date())
+              dates = today...today
+            }
+          }
+        }
         ForEach(definitions) { option in
           let label = localize(option.label ?? option.key)
           Section(header: Text(label)) {
@@ -692,13 +731,22 @@ import UniformTypeIdentifiers
         commonFields(dimensions.filter { !sharedDimensions.contains($0) })
         let shared = dimensions.filter(sharedDimensions.contains)
         if !shared.isEmpty { Section(header: Text(tr("通用筛选"))) { commonFields(shared) } }
+        if remember != nil {
+          Toggle(tr("记住筛选项"), isOn: Binding(get: { remember == true }, set: { remember = $0 }))
+        }
       }
       if failed { Text(tr("保存失败，请重试")) }
       Divider()
       HStack {
-        Button(tr("取消")) { dismiss() }.frame(minHeight: 44)
-        Spacer()
-        if busy { ProgressView() }
+        Button(tr("取消")) { dismiss() }
+        Button(tr("重置")) {
+          active = nil
+          values = SiteBrowseOptions.defaults(definitions)
+          dates = nil
+          limits = [:]
+          if remember != nil { remember = false }
+          failed = false
+        }
         Button(tr("应用")) {
           busy = true
           Task {
@@ -715,7 +763,7 @@ import UniformTypeIdentifiers
                 }
               }
               _ = try SiteCommonRule.validated(limits, rules: commonRules)
-              try await apply(next, limits); dismiss()
+              try await apply(next, limits, dates, remember); dismiss()
             } catch { failed = true }
           }
         }.buttonStyle(.borderedProminent).controlSize(.large)
@@ -794,8 +842,9 @@ import UniformTypeIdentifiers
           Button(tr("返回"), action: detail != nil || selectedID != nil ? closeDetail : back)
           if let detail {
             Text(detail.title).font(.headline)
-            if let code = detail.code { Text(code) }
+            ReferenceCodeActions(session:session,code:detail.code,domain:chart.category,locale:locale,incognito:incognito,tr:tr)
             if let description = detail.description { Text(description) }
+            if let site {ReferenceResources(session:session,library:library,site:site,item:detail,tr:tr).id([site.key,detail.id])}
           } else {
             Text(row.title).font(.headline)
             if let error { Text(tr(error)); Button(tr("重试")) { attempt += 1 } }
@@ -806,7 +855,7 @@ import UniformTypeIdentifiers
               ForEach(references) { item in Button(item.title) { automatic = false; selectedID = item.id; attempt += 1 } }
               ForEach(works) { item in Button(item.title) { automatic = false; work = item.id } }
             }
-            if preferred.flatMap({ key in sites.first { $0.key == key } }) == nil {
+            if !loading && (error != nil || (references.isEmpty && works.isEmpty) || preferred.flatMap({ key in sites.first { $0.key == key } }) == nil) {
               ForEach(ordered.filter { $0.key != site?.key }) { other in Button(other.name ?? other.key) { switchSite(other) } }
             }
           }
@@ -821,17 +870,20 @@ import UniformTypeIdentifiers
         if site.metadataDetail && (site.metadataSearch || site.key == chart.site.key) {
           if selectedID == nil && site.key == chart.site.key { selectedID = row.id; automatic = true }
           if selectedID == nil {
-            references = try await prompt.perform { try await session.chartReferences(library, site: site, chart: chart, row: row, confirmation: $0) }
+            let found = try await prompt.perform { try await session.chartReferences(library, site: site, chart: chart, row: row, confirmation: $0) }
+            try Task.checkCancellation();guard self.site?.key==site.key else{return};references=found
             let exact = references.filter { $0.matches(row) }
             if exact.count == 1 { selectedID = exact[0].id; automatic = true }
           }
           if let selectedID {
-            detail = try await prompt.perform { try await session.chartReference(library, site: site, chart: chart, row: row, referenceID: selectedID, confirmation: $0) }
+            let found = try await prompt.perform { try await session.chartReference(library, site: site, chart: chart, row: row, referenceID: selectedID, confirmation: $0) }
+            try Task.checkCancellation();guard self.site?.key==site.key && self.selectedID==selectedID else{return};detail=found
           }
         } else if site.search == true && site.detail {
-          works = try await prompt.perform {
+          let found = try await prompt.perform {
             try await session.sitePage(library, site: site, keyword: row.rankingKeyword, page: 1, cursor: nil, confirmation: $0).items
           }
+          try Task.checkCancellation();guard self.site?.key==site.key else{return};works=found
           let exact = works.filter { $0.matchesChartWork(row) }
           if exact.count == 1 { automatic = true; work = exact[0].id }
         }
@@ -844,7 +896,7 @@ import UniformTypeIdentifiers
   }
 
   private func switchSite(_ next: InstalledSite) {
-    choice = next.key; works = []; references = []; detail = nil; work = nil; selectedID = nil; attempt += 1
+    choice = next.key; works = []; references = []; detail = nil; work = nil; selectedID = nil;automatic=false;attempt += 1
   }
 }
 

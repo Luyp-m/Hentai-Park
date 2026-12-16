@@ -2,22 +2,36 @@
 
 ### 新功能
 
-- 每个站点都可以单独设置 User-Agent、添加 HTTPS 请求头和手动导入 Cookie。
+- Windows 支持最小化到系统托盘、订阅更新系统通知，以及酒馆模型列表获取、消息分支和回滚。
+- Linux 新增浅色与深色主题切换、系统媒体控制（MPRIS）以及站点首页推荐视图。
+- Web 新增系统媒体控制，支持通过浏览器或系统媒体控件控制播放。
+
+### 改进
+
+- Android 发现页支持首屏快照预加载与有序刷新，统一作品卡片排版并将续看进度集中显示在继续看卡片内。
+- Android、iOS、macOS、Windows、Linux 和 Web 优化了设置页分组、封面网格排版、无限滚动和筛选交互。
+- 改进各平台站点访问验证与挑战重试处理，减少需要手动验证的次数。
 
 ### 修复
 
-- 修复 iOS 打开 91 视频等站点时，完成原站验证后仍无法重新读取内容的问题。
-- 修复 SWAG 短视频在原生播放器中可能一直停在首帧或无法起播的问题。
-- 修复 Android 上「导出」只打开分享面板、得不到可保存文件的问题：视频导出保存到媒体库，CBZ、PDF、备份和游戏文件另存到所选位置，分享保留为独立入口。
+- 修复部分站点分页链接重复导致的循环加载问题，以及无痕模式下发现页缓存未隔离的问题。
+- 修复部分场景下站点验证超时或误判导致的内容无法加载问题。
 
 ## English
 
 ### New
 
-- Each site now has settings for a custom User-Agent, HTTPS request headers, and manual cookie import.
+- Windows adds minimize to system tray, subscription update notifications, and Tavern model list loading, message branching and rollback.
+- Linux adds light and dark theme switching, system media controls (MPRIS) and a site home feed view.
+- The Web edition adds system media controls for browser and OS media playback buttons.
+
+### Improvements
+
+- Android Discover preloads home feed snapshots with ordered refreshing, unifies work card layouts and consolidates resume progress into Continue Watching cards.
+- Refined settings grouping, cover grid layouts, infinite scrolling and filter interactions across Android, iOS, macOS, Windows, Linux and Web.
+- Improved site verification and challenge retry handling across platforms to reduce manual verification prompts.
 
 ### Fixes
 
-- Fixed an issue on iOS where content from sites such as 91porn could still fail to load after completing site verification.
-- Fixed SWAG short videos getting stuck on the first frame or failing to start in the native player.
-- Fixed export on Android only opening the share sheet without a savable file: exported videos are saved to the media library, and CBZ, PDF, backups and game files are saved to a chosen location, with sharing kept as a separate action.
+- Fixed pagination loops caused by duplicate page links on some sites and Discover cache isolation in incognito mode.
+- Fixed content failing to load in some cases due to verification timeouts or misclassified challenge pages.

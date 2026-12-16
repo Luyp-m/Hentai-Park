@@ -1,5 +1,6 @@
 /* Desktop layout and spatial materials. Shared tokens live in tokens.css. */
-.desktop-navigation-toggle, .desktop-back, .desktop-scroll-top, .shelf-side, .desktop-link-arrow, .desktop-preferences { display: none; }
+@layer base {
+.desktop-navigation-toggle, .desktop-scroll-top, .shelf-side, .desktop-link-arrow, .desktop-preferences { display: none; }
 @media (min-width: 840px) {
   html .app-shell {
     font-size: 14px;
@@ -43,6 +44,9 @@
   .desktop-back ~ .back-link { display: none; }
   html .app-shell .desktop-scroll-top { position: fixed; inset: auto 20px 20px auto; z-index: 50; display: inline-flex; cursor: pointer; }
   .desktop-scroll-top:hover { background: var(--desktop-selected); }
+  /* Keep the reading actions clear of the desktop back-to-top button. */
+  .novel-autoscroll-stop { inset-inline-end: 50%; transform: translateX(50%); }
+  [dir="rtl"] .novel-autoscroll-stop { transform: translateX(-50%); }
   [dir='rtl'] .desktop-back svg { transform: rotate(180deg); }
   html .app-shell[data-navigation-collapsed='true'] .sidebar { width: 68px; padding-inline: 8px; }
   html .app-shell[data-navigation-collapsed='true'] .main-column { margin-left: 80px; }
@@ -132,7 +136,7 @@
     [dir='rtl'] .main-column { margin-left: 0; margin-right: 192px; }
     html .sidebar .brand { padding-inline: 0; gap: 6px; }
   }
-  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
     .cover-open { transition: background-color 160ms ease; }
     .work-card .cover { transition: box-shadow 200ms ease; }
     .work-card:has(a:hover) .cover { box-shadow: 0 6px 16px rgb(0 0 0 / 14%); }
@@ -162,3 +166,4 @@
 }
 
 @media (min-width:840px) { html .app-shell[data-navigation-collapsed='true'] .desktop-back { inset-inline-start: 96px; } }
+}
