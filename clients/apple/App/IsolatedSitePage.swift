@@ -679,6 +679,13 @@ private struct SiteSurface: UIViewRepresentable {
   }
 }
 
+enum BrowserCatalog {
+  static let hosts = ["1nto.com", "auctionr.org", "blacksacam.com", "bluesacam.com", "brinkhertzunjustly.com", "chaturbate.com", "cityheaven.net", "clickadu.net", "erome.com", "faphouse.com", "faphouse2.com", "leakgallery.com", "letsporn.com", "livejasmin.com", "missav.live", "missav.ws", "njavtv.com", "noodlemagazine.com", "onlyfans.com", "pawchive.pw", "pimpbunny.com", "pornhub.org", "qorno.com", "rm358.com", "rule34.xxx", "simpcity.cr", "sowve.com", "superchatlive.com", "tnaflix.com", "videoxx.com", "viiukuhe.com", "xgroovy.com", "xhaccess.com", "xhamster.desi", "xhamster46.desi", "xhamsterlive.com", "xnxx.com", "xnxx.es", "xvideos.es", "youporn.com"]
+  static func origin(_ host: String) -> URL? {
+    guard hosts.contains(host) else { return nil }
+    return ParkWebAddress.origin("https://" + host)
+  }
+}
 struct CustomSiteList: View {
   let incognito: Bool
   let tr: (String) -> String
@@ -720,6 +727,14 @@ struct CustomSiteList: View {
           Button { selection = Entry(id: site) } label: { Label(URL(string: site)?.host ?? site, systemImage: "globe") }
         }.onDelete { offsets in
           var next = sites; next.remove(atOffsets: offsets); saved = next.joined(separator: "\n")
+        }
+        Section(header: Text(tr("仅网页浏览"))) {
+          ForEach(BrowserCatalog.hosts, id: \.self) { host in
+            if let url = BrowserCatalog.origin(host),
+               !sites.contains(where: { URL(string:$0)?.host?.lowercased() == host }) {
+              ParkWebLink(title: host, url: url, site: incognito ? nil : "web:" + host, tr: tr)
+            }
+          }
         }
       }
     }.padding().parkPanel(item: $selection) { entry in
