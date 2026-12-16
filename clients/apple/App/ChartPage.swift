@@ -1191,11 +1191,10 @@ struct VisitMeter: ViewModifier {
                     ParkWebLink(title:host,url:url,site:item.id,tr:tr)
                 }
                 Spacer()
-                Text(String(format:mode == 5 ? "%.3f" : "%.1f",item.score))
+                Text(mode == 2 ? String(format:"%d:%02d",Int(item.score)/60,Int(item.score)%60) : String(format:mode == 0 || mode == 5 ? "%.2f" : "%.0f",item.score)).monospacedDigit()
                 if let difference { Text(difference == 0 ? "–" : (difference > 0 ? "↑\(difference)" : "↓\(-difference)")) }
                 else if !previous.isEmpty { Text(tr("新上榜")) }
             }
-            Text("\(tr("访问次数")) \(Int(item.values[0])) · \(Int(item.values[1])) s · ★ \(Int(item.values[2])) · ↓ \(Int(item.values[3]))").font(.caption).foregroundColor(.secondary)
         }.contextMenu {
             Button(tr("详情")) { details = item }
             Button(tr(pinned == item.id ? "取消置顶":"置顶")) { pinned = pinned == item.id ? "" : item.id }
@@ -1228,7 +1227,7 @@ struct VisitMeter: ViewModifier {
             let mode = mode, days = days
             let result = await Task.detached {
                 [SiteMetric.ranked(current.filter { visible.contains($0.id) },by:mode,now:now.timeIntervalSince1970,browser:web.union(saved)),
-                 SiteMetric.ranked(past.filter { visible.contains($0.id) },by:mode,now:now.timeIntervalSince1970-Double(days)*86400,browser:web.union(saved))]
+                 SiteMetric.ranked(past.filter { visible.contains($0.id) },by:mode,now:(Calendar.current.date(byAdding:.day,value:-days,to:now) ?? now).timeIntervalSince1970,browser:web.union(saved))]
             }.value
             try Task.checkCancellation()
             sites = map; items = result[0]; previous = Dictionary(uniqueKeysWithValues:result[1].map { ($0.id,$0.rank) })

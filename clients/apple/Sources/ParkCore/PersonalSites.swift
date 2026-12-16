@@ -9,16 +9,19 @@ public struct SiteMetric: Sendable, Identifiable {
     public var score = 0.0
     public var rank = 0
 
-    public static func ranked(_ rows: [SiteMetric], by mode: Int, now: Double, browser: Set<String>) -> [SiteMetric] {
+    public static func ranked(_ rows: [SiteMetric], by mode: Int, now: Double, browser: Set<String>, noStars:Set<String> = [], noDownloads:Set<String> = []) -> [SiteMetric] {
         guard (0...5).contains(mode) else { return [] }
         let peaks = (0..<4).map { i in max(1, rows.map { log1p($0.values[i]) }.max() ?? 0) }
         var output = rows.compactMap { row -> SiteMetric? in
             var result = row
             let recent = exp(-max(0, now - row.last) / 604800)
-            let weights = browser.contains(row.id) ? [30.0,25,0,0,10] : [30.0,25,20,15,10]
+            var weights = [30.0,25,20,15,10]
+            if browser.contains(row.id) || noStars.contains(row.id) { weights[2] = 0 }
+            if browser.contains(row.id) || noDownloads.contains(row.id) { weights[3] = 0 }
+            let heat = recent * (0.45 * log1p(row.values[0]) + 0.35 * log1p(row.values[1]/60) + 0.20 * log1p(row.values[4]))
             let metrics = (0..<4).map { log1p(row.values[$0]) / peaks[$0] } + [recent]
             let total = zip(weights, metrics).reduce(0.0) { $0 + $1.0 * $1.1 }
-            result.score = mode == 0 ? total * 100 / weights.reduce(0,+) : (mode == 5 ? recent : row.values[mode-1])
+            result.score = mode == 0 ? total * 100 / weights.reduce(0,+) : (mode == 5 ? heat : row.values[mode-1])
             return result.score > 0 ? result : nil
         }
         output.sort { $0.score == $1.score ? $0.id < $1.id : $0.score > $1.score }
@@ -38,6 +41,18 @@ public actor PersonalSites {
     private var epoch = UUID()
     private var lease: UUID?
     private var started = 0.0
+    private var counted = false
+    public private(set) var failures = [String:Int]()
+    private func noteFailure() {
+        let code = sqlite3_errcode(db)
+        let key = code == SQLITE_BUSY || code == SQLITE_LOCKED ? "busy" :
+            (db == nil || code == SQLITE_CANTOPEN || code == SQLITE_READONLY ? "access" : "storage")
+        failures[key,default:0] += 1
+    }
+    func action(_ id:String,work:String,download:Bool=false,ticket:UUID?) {
+        do { try record(id,work:work,download:download,ticket:ticket) }
+        catch { noteFailure() }
+    }
     private let root: URL?
     init(root: URL? = nil) { self.root = root }
     deinit { sqlite3_close(db) }
@@ -78,7 +93,13 @@ public actor PersonalSites {
         try dir.setResourceValues(options)
         do {
             guard sqlite3_open(dir.appendingPathComponent("activity.sqlite").path,&db) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+            sqlite3_busy_timeout(db,250)
+            #if os(iOS)
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],ofItemAtPath:dir.path)
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],ofItemAtPath:dir.appendingPathComponent("activity.sqlite").path)
+            #endif
             try execute("PRAGMA secure_delete=ON")
+            try execute("CREATE TABLE IF NOT EXISTS visits(site TEXT PRIMARY KEY, last REAL)")
             try execute("CREATE TABLE IF NOT EXISTS usage(day INTEGER, site TEXT, visits INTEGER, seconds REAL, stars INTEGER, downloads INTEGER, last REAL, PRIMARY KEY(day,site))")
             try execute("CREATE TABLE IF NOT EXISTS events(token TEXT PRIMARY KEY)")
         } catch { sqlite3_close(db); db = nil; throw error }
@@ -91,11 +112,13 @@ public actor PersonalSites {
         do {
             try execute("DELETE FROM usage")
             try execute("DELETE FROM events")
+            try execute("DELETE FROM visits")
             try execute("COMMIT")
         } catch { try? execute("ROLLBACK"); throw error }
     }
     public func begin(_ token: UUID) -> Bool {
         guard allowed, !Task.isCancelled else { return false }
+        counted = false
         lease = token
         started = ProcessInfo.processInfo.systemUptime
         return true
@@ -105,18 +128,41 @@ public actor PersonalSites {
         let now = ProcessInfo.processInfo.systemUptime
         let elapsed = now - started
         if end { lease = nil }
-        guard elapsed >= 2 else { return }
-        started = now
-        try? record(site, seconds:min(31,elapsed), ticket:epoch)
+        guard elapsed >= 2 || counted else { return }
+        do {
+            try interval(site, elapsed:elapsed, end:Date(), first:!counted)
+            started = now
+            counted = true
+        } catch { noteFailure() }
     }
-    func record(_ site: String, seconds: Double = 0, work: String? = nil, download: Bool = false, ticket: UUID?, date: Date = Date()) throws {
+    func interval(_ site:String,elapsed:Double,end:Date,first:Bool) throws {
+        guard allowed,elapsed>0 else { return }
+        var cursor=end.addingTimeInterval(-elapsed)
+        var initial=first
+        while cursor < end {
+            guard let day=Calendar.current.dateInterval(of:.day,for:cursor) else { break }
+            let stop=min(day.end,end)
+            guard stop > cursor else { break }
+            try record(site,seconds:stop.timeIntervalSince(cursor),ticket:epoch,date:cursor,initial:initial)
+            initial=false
+            cursor=stop
+        }
+    }
+    func record(_ site: String, seconds: Double = 0, work: String? = nil, download: Bool = false, ticket: UUID?, date: Date = Date(), initial:Bool=true) throws {
         guard allowed, ticket == epoch, !site.isEmpty, site.count <= 256,
-              !site.contains("/"), !site.contains("?"), work != nil || seconds >= 2 else { return }
+              !site.contains("/"), !site.contains("?"), work != nil || seconds > 0 else { return }
         try open()
         let day = Int(Calendar.current.startOfDay(for:date).timeIntervalSince1970)
         let now = date.timeIntervalSince1970
         try execute("BEGIN")
         do {
+            var visit = false
+            if seconds > 0 {
+                var last = -Double.infinity
+                try execute("SELECT last FROM visits WHERE site=?",[site]) { last=sqlite3_column_double($0,0) }
+                visit = initial && now-last >= 60
+                try execute("INSERT INTO visits VALUES(?,?) ON CONFLICT(site) DO UPDATE SET last=max(last,excluded.last)",[site,String(now+seconds)])
+            }
             if let work {
                 let data = try JSONEncoder().encode([site,work,download ? "download":"favorite"])
                 try execute("INSERT OR IGNORE INTO events VALUES(?)",[Data(SHA256.hash(data:data)).base64EncodedString()])
@@ -125,10 +171,10 @@ public actor PersonalSites {
             try execute("""
             INSERT INTO usage VALUES(?,?,?,?,?,?,?)
             ON CONFLICT(day,site) DO UPDATE SET
-              visits=visits+CASE WHEN excluded.visits=1 AND (visits=0 OR excluded.last-last>=60) THEN 1 ELSE 0 END,
+              visits=visits+excluded.visits,
               seconds=seconds+excluded.seconds, stars=stars+excluded.stars,
               downloads=downloads+excluded.downloads, last=max(last,excluded.last)
-            """,[String(day),site,seconds>0 ? "1":"0",String(seconds),work != nil && !download ? "1":"0",download ? "1":"0",String(now)])
+            """,[String(day),site,visit ? "1":"0",String(seconds),work != nil && !download ? "1":"0",download ? "1":"0",String(now+seconds)])
             try execute("COMMIT")
         } catch { try? execute("ROLLBACK"); throw error }
     }

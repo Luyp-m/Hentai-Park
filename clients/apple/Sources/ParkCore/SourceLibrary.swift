@@ -652,7 +652,7 @@ extension ProgressSession {
         contentDomain: domain, itemKind: media)
     }
     if let ticket, work.favorite {
-      try? await PersonalSites.shared.record(site.key, work:item.id, ticket:ticket)
+      await PersonalSites.shared.action(site.key, work:item.id, ticket:ticket)
     }
     if favorite != nil { await Self.favoritesChanged([work.libraryID]) }
     return work

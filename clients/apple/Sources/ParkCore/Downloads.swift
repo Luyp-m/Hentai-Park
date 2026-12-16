@@ -473,7 +473,7 @@ extension ProgressSession {
               let done = try await self.download(library, id: id, sites: limits.sites, works: limits.works, pages: limits.pages)
               // runDownload returns true only after finish_chapter completes the selection.
               if done, let ticket, await currentAttempt(id,attempt) {
-                try? await PersonalSites.shared.record(id.source,work:id.work,download:true,ticket:ticket)
+                await PersonalSites.shared.action(id.source,work:id.work,download:true,ticket:ticket)
               }
               return .finished(id, done)
             } catch where Task.isCancelled { throw CancellationError() }
