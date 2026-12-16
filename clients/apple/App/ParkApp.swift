@@ -282,6 +282,7 @@ struct ParkApp: App {
 @MainActor private struct ProtectedWindow: View {
     @ObservedObject var access: LibraryAccess
     @EnvironmentObject private var downloads: DownloadQueue
+    @AppStorage("park.usage.disabled") private var usageDisabled = false
     @State private var windowID = UUID()
     @SceneStorage("park.section") private var group = 0
     @State private var destination: LibraryDestination?
@@ -321,7 +322,11 @@ struct ParkApp: App {
                 } else {
                     let hide = (inactive && (settings.secureScreen == true || settings.appLock == true))
                         || (captured && (settings.secureScreen == true || settings.appLock == true))
+                    let collect = !hide && !inactive && !usageDisabled && settings.incognito == false
                     LibraryWindow(access: access, group: $group, destination: $destination)
+                        .environment(\.usageAllowed,collect)
+                        .task(id:collect) { await PersonalSites.shared.configure(collect) }
+                        .onDisappear { Task { await PersonalSites.shared.configure(false) } }
                         .environment(\.blurCovers, settings.blurCovers == true)
                         #if os(iOS)
                         .environment(\.parkAllowsPicture, settings.secureScreen != true && settings.appLock != true)
@@ -670,7 +675,7 @@ private enum LibraryDestination {
         case .work(let work): return work.title
         case .search, .domainSearch: return access.tr("搜索")
         case .references: return access.tr("搜索作品资料")
-        case .rankings: return access.tr("排行榜")
+        case .rankings: return access.tr("作品排行")
         case .subscriptions: return access.tr("订阅")
         case .updates: return access.tr("书库更新")
         case .categories: return access.tr("管理分类")
@@ -742,6 +747,13 @@ private enum LibraryDestination {
         #endif
     }
 
+    @State private var boardOpen = false
+    private var showBoard: (() -> Void)? {
+        #if os(iOS)
+        if access.privacy?.incognito == false { return { boardOpen = true } }
+        #endif
+        return nil
+    }
     @AppStorage("park.blocks") private var blocks = HomeBlocks.original
     @AppStorage("park.hiddenBlocks") private var hiddenBlocks = ""
     @ViewBuilder private func section(_ index: Int) -> some View {
@@ -819,8 +831,18 @@ private enum LibraryDestination {
                 }
                 if block == "d" {
                     DiscoveryActions(tr: access.tr, search: { destination = .search },
-                        history: { openHistory(.all) }, charts: { destination = .rankings },
+                        history: { openHistory(.all) }, charts: { destination = .rankings }, board: showBoard,
                         sites: { destination = .sites }, subscriptions: { destination = .subscriptions })
+                        #if os(iOS)
+                        .parkPanel(isPresented:$boardOpen) {
+                            if let session = model.session, access.privacy?.incognito == false {
+                                LocalSiteBoard(session:session,locale:access.locale,tr:access.tr,
+                                    open:{ site in boardOpen=false; destination = .site(site) },
+                                    browse:{ boardOpen=false; destination = .sites }).parkSheet()
+                            }
+                        }
+                        .onChange(of:access.privacy?.incognito) { if $0 != false { boardOpen = false } }
+                        #endif
                     ParkLink(title: access.tr("图片反搜"), symbol: "photo", tone: .indigo) { destination = .reverseImage }
                     ParkLink(title: access.tr("播放列表"), symbol: "music.note.list", tone: .pink) { destination = .authorPlaylists }
                 }

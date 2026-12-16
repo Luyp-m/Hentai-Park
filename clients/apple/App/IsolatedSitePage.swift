@@ -542,6 +542,11 @@ private struct SiteSurface: UIViewRepresentable {
   let remove:()->Void
   let canRestore:Bool
   let restore:()->Void
+  private var visitID: String {
+    guard !covered, !browser.blocked, browser.failure == nil,
+          let site, let host=url.host?.lowercased(), browser.address?.host?.lowercased() == host else { return "" }
+    return site.hasPrefix("custom:") ? "custom:" + host : site
+  }
   @StateObject private var browser = SiteWindow()
   @State private var clearing = false
   @AppStorage("park.browser.profiles") private var profiles = Data()
@@ -597,7 +602,10 @@ private struct SiteSurface: UIViewRepresentable {
         Text(tr(key)).font(.callout)
         Button(tr("重试")) { browser.start(url, site: site, slot: browser.slot) }
       }
-      if let web = browser.page { SiteSurface(web: web).id(ObjectIdentifier(web)) }
+      if let web = browser.page {
+        SiteSurface(web:web).id(ObjectIdentifier(web))
+          .modifier(VisitMeter(id: visitID))
+      }
       else { Spacer() }
       HStack {
         Button { browser.page?.goBack() } label: { Image(systemName: "chevron.backward") }.disabled(browser.page?.canGoBack != true)

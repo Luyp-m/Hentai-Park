@@ -9,7 +9,6 @@ import UniformTypeIdentifiers
   let incognito: Bool
   let tr: (String) -> String
   let back: () -> Void
-  @State private var directoryOpen = false
   @State private var charts: [SiteChart]?
   @State private var active: SiteChart?
   @State private var settings: ChartSettings?
@@ -19,11 +18,7 @@ import UniformTypeIdentifiers
 
   var body: some View {
     VStack(alignment: .leading) {
-      ParkHeader(title: tr("排行榜"), backTitle: tr("返回"), back: back) {
-        if !incognito {
-          Button { directoryOpen = true } label: { Label(tr("网站统计"), systemImage: "globe") }
-        }
-      }
+      ParkHeader(title: tr("作品排行"), backTitle: tr("返回"), back: back) { EmptyView() }
       if let error {
         Text(tr(error)).padding(.horizontal)
         Button(tr("重试")) { attempt += 1 }.padding(.horizontal)
@@ -48,12 +43,6 @@ import UniformTypeIdentifiers
           .id(active.id)
       } else { ProgressView().padding() }
     }
-    .parkPanel(isPresented: $directoryOpen) {
-      if !incognito {
-        WebsiteDirectory(session: session, locale: locale, tr: tr) { directoryOpen = false }
-      }
-    }
-    .onChange(of: incognito) { if $0 { directoryOpen = false } }
     .task(id: attempt) {
       guard charts == nil else { return }
       do {
@@ -1049,3 +1038,169 @@ func rankedTitles(_ titles:[String],query:String)->[String] {
     }
     return exact+prefix+others
 }
+
+private struct UsageGateKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var usageAllowed: Bool {
+        get { self[UsageGateKey.self] }
+        set { self[UsageGateKey.self] = newValue }
+    }
+}
+struct VisitMeter: ViewModifier {
+    let id: String
+    @Environment(\.usageAllowed) private var enabled
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.privacyObscured) private var hidden
+    func body(content: Content) -> some View {
+        let active = enabled && phase == .active && !hidden ? id : ""
+        content.task(id: active) {
+            guard !active.isEmpty, !Task.isCancelled else { return }
+            let token = UUID()
+            let store = PersonalSites.shared
+            await Task.yield()
+            guard !Task.isCancelled, await store.begin(token) else { return }
+            do {
+                while !Task.isCancelled {
+                    try await Task.sleep(nanoseconds:30_000_000_000)
+                    await store.flush(token,site:active,end:false)
+                }
+            } catch {}
+            await store.flush(token,site:active,end:true)
+        }
+    }
+}
+
+#if os(iOS)
+@MainActor struct LocalSiteBoard: View {
+    let session: ProgressSession
+    let locale: String
+    let tr: (String)->String
+    let open: (InstalledSite)->Void
+    let browse: ()->Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.usageAllowed) private var allowed
+    @AppStorage("park.usage.disabled") private var disabled = false
+    @AppStorage("park.custom.web.origins") private var custom = ""
+    @AppStorage("park.usage.hidden") private var hidden = ""
+    @State private var mode = 0
+    @State private var days = 30
+    @State private var kind = 0
+    @State private var category = ""
+    @State private var available = true
+    @State private var legacy = false
+    @State private var clearing = false
+    @State private var failed = false
+    @State private var revision = 0
+    @State private var items: [SiteMetric]?
+    @State private var previous = [String:Int]()
+    @State private var sites = [String:InstalledSite]()
+    @State private var selected: InstalledSite?
+    private let metrics = ["综合排行","访问次数","浏览时长","收藏","下载","近期热门"]
+    private var query: String { "\(mode)-\(days)-\(kind)-\(category)-\(available)-\(revision)-\(hidden)-\(allowed)" }
+
+    var body: some View {
+        VStack {
+            ParkSheetTitle(title:tr("网站排行"),closeLabel:tr("完成")) { dismiss() }.padding(.horizontal)
+            List {
+                Toggle(tr("个人统计"),isOn:Binding(get:{ !disabled },set:{ disabled = !$0 }))
+                if allowed && !disabled {
+                    Picker(tr("排行"),selection:$mode) {
+                        ForEach(metrics.indices,id:\.self) { Text(tr(metrics[$0])).tag($0) }
+                    }
+                    Picker(tr("时间"),selection:$days) {
+                        Text(tr("今日")).tag(1)
+                        ForEach([7,30,90],id:\.self) { Text(tr("近\($0)天")).tag($0) }
+                        Text(tr("全部")).tag(0)
+                    }.pickerStyle(.segmented)
+                    DisclosureGroup(tr("筛选")) {
+                        Picker(tr("类型"),selection:$kind) {
+                            ForEach(0..<4,id:\.self) { Text(tr(["全部","插件","浏览器","自定义"][ $0 ])).tag($0) }
+                        }
+                        Picker(tr("分类"),selection:$category) {
+                            Text(tr("全部")).tag("")
+                            ForEach(Set(sites.values.compactMap(\.category)).sorted(),id:\.self) { Text($0).tag($0) }
+                        }
+                        Toggle(tr("仅可用站点"),isOn:$available)
+                        if !hidden.isEmpty { Button(tr("重置")) { hidden = "" } }
+                    }
+                    if failed { Button(tr("重试")) { revision += 1 } }
+                    else if let items {
+                        if items.isEmpty { Button(tr("全部站点")) { browse() } }
+                        ForEach(items) { item in row(item) }
+                    } else { ProgressView() }
+                }
+                Section(header:Text(tr("数据管理"))) {
+                    Button(tr("网站统计")) { legacy = true }
+                    Button(tr("清空"),role:.destructive) { clearing = true }
+                }
+            }
+        }
+        .confirmationDialog(tr("个人统计"),isPresented:$clearing) {
+            Button(tr("清空"),role:.destructive) { Task {
+                do { try await PersonalSites.shared.clear(); items = []; revision += 1 }
+                catch { failed = true }
+            } }
+        }
+        .parkPanel(isPresented:$legacy) {
+            WebsiteDirectory(session:session,locale:locale,tr:tr) { legacy = false }
+        }
+        .parkPanel(item:$selected) { site in
+            if let library = InstalledSources.library {
+                SiteSettingsPage(session:session,library:library,site:site,locale:locale,tr:tr,
+                                 changed:{ revision += 1 },signedIn:{ selected = nil })
+            }
+        }
+        .task(id:query) { await load() }
+    }
+
+    private func row(_ item: SiteMetric) -> some View {
+        let site = sites[item.id]
+        let host = String(item.id.dropFirst(item.id.hasPrefix("web:") ? 4 : 7))
+        let difference = previous[item.id].map { $0 - item.rank }
+        return VStack(alignment:.leading) {
+            HStack {
+                Text("#\(item.rank)").monospacedDigit()
+                if let site {
+                    Button(site.name ?? site.key) { open(site) }.disabled(!site.enabled || site.unavailable == true)
+                } else if let url = ParkWebAddress.origin("https://" + host) {
+                    ParkWebLink(title:host,url:url,site:item.id,tr:tr)
+                }
+                Spacer()
+                Text(String(format:mode == 5 ? "%.3f" : "%.1f",item.score))
+                if let difference { Text(difference == 0 ? "–" : (difference > 0 ? "↑\(difference)" : "↓\(-difference)")) }
+                else if !previous.isEmpty { Text(tr("新上榜")) }
+            }
+            Text("\(tr("访问次数")) \(Int(item.values[0])) · \(Int(item.values[1])) s · ★ \(Int(item.values[2])) · ↓ \(Int(item.values[3]))").font(.caption).foregroundColor(.secondary)
+        }.contextMenu {
+            if let site { Button(tr("站点设置")) { selected = site } }
+            Button(tr("隐藏")) { hidden += item.id + "\n" }
+        }
+    }
+
+    private func load() async {
+        items = nil; previous = [:]; failed = false
+        guard allowed, !disabled, let library = InstalledSources.library else { return }
+        do {
+            let catalog = try await session.sites(library)
+            let map = Dictionary(catalog.map { ($0.key,$0) },uniquingKeysWith:{ first,_ in first })
+            let web = Set(BrowserCatalog.hosts.map { "web:"+$0 })
+            let saved = Set(custom.split(separator:"\n").compactMap { URL(string:String($0))?.host.map { "custom:"+$0 } })
+            let excluded = Set(hidden.split(separator:"\n").map(String.init))
+            let visible = Set(map.values.filter {
+                (kind == 0 || kind == 1) && (category.isEmpty || $0.category == category) && (!available || ($0.enabled && $0.unavailable != true))
+            }.map(\.key)).union(category.isEmpty && (kind == 0 || kind == 2) ? web : [])
+                .union(category.isEmpty && (kind == 0 || kind == 3) ? saved : []).subtracting(excluded)
+            let now = Date()
+            let current = try await PersonalSites.shared.rows(days:days,date:now)
+            let past = try await PersonalSites.shared.rows(days:days,previous:true,date:now)
+            let mode = mode, days = days
+            let result = await Task.detached {
+                [SiteMetric.ranked(current.filter { visible.contains($0.id) },by:mode,now:now.timeIntervalSince1970,browser:web.union(saved)),
+                 SiteMetric.ranked(past.filter { visible.contains($0.id) },by:mode,now:now.timeIntervalSince1970-Double(days)*86400,browser:web.union(saved))]
+            }.value
+            try Task.checkCancellation()
+            sites = map; items = result[0]; previous = Dictionary(uniqueKeysWithValues:result[1].map { ($0.id,$0.rank) })
+        } catch { if !Task.isCancelled { failed = true } }
+    }
+}
+#endif

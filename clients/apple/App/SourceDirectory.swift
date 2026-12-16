@@ -1529,6 +1529,7 @@ enum SourceResultsMerge {
         }.siteConfirmation(filterPrompt, tr: tr)
       }
     }
+    .modifier(VisitMeter(id:incognito || works.isEmpty || originalOpen ? "" : site.key))
     .onAppear {
       guard !offeredBrowser else { return }
       offeredBrowser = true

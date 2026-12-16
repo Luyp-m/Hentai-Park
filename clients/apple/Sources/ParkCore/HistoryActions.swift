@@ -6,7 +6,9 @@ extension ProgressSession {
         await Self.favoritesChanged([work.libraryID])
     }
     public func setStoredFavorite(_ work: LibraryWork, enabled: Bool) async throws {
+        let ticket = enabled && !work.favorite ? await PersonalSites.shared.ticket() : nil
         try await run { store, _ in try store.setStoredFavorite(source: work.source, work: work.workId, enabled: enabled) }
+        if let ticket { try? await PersonalSites.shared.record(work.source,work:work.workId,ticket:ticket) }
         await Self.favoritesChanged([work.libraryID])
     }
 

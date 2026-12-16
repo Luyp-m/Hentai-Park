@@ -87,6 +87,7 @@ struct DiscoveryActions: View {
     let search: () -> Void
     let history: () -> Void
     let charts: () -> Void
+    let board: (() -> Void)?
     let sites: () -> Void
     let subscriptions: () -> Void
     @Environment(\.dynamicTypeSize) private var size
@@ -104,7 +105,8 @@ struct DiscoveryActions: View {
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .top), count: size.isAccessibilitySize ? 2 : 4), spacing: 14) {
                 shortcut("浏览历史", "clock.arrow.circlepath", .indigo, history)
-                shortcut("排行榜", "chart.bar.fill", .orange, charts)
+                shortcut("作品排行", "chart.bar.fill", .orange, charts)
+                if let board { shortcut("网站排行","globe",.blue,board) }
                 shortcut("全部站点", "square.grid.2x2.fill", .teal, sites)
                 shortcut("订阅", "bell.fill", .pink, subscriptions)
             }

@@ -597,6 +597,7 @@ extension ProgressSession {
     _ library: SourceLibrary, site: InstalledSite, item: SiteWork, incognito: Bool,
     favorite: Bool? = nil, categories: [Int64]? = nil
   ) async throws -> LibraryWork {
+    let ticket = favorite == true && !incognito ? await PersonalSites.shared.ticket() : nil
     let root = directory
     let work = try await run { store, request in
       let service = try library.service(directory: root, request: request)
@@ -649,6 +650,9 @@ extension ProgressSession {
         favorite: starred,
         historyMs: nil, historyChapter: nil, historyPage: 0, chapters: chapters,
         contentDomain: domain, itemKind: media)
+    }
+    if let ticket, work.favorite {
+      try? await PersonalSites.shared.record(site.key, work:item.id, ticket:ticket)
     }
     if favorite != nil { await Self.favoritesChanged([work.libraryID]) }
     return work
