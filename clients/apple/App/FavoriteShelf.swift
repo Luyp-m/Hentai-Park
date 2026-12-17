@@ -459,10 +459,22 @@ extension Notification.Name {
         recentAuthors.removeAll()
         for task in pendingImages.values { task.cancel() }
         pendingImages.removeAll()
+        for pending in feeds.values { pending.1.cancel() }
+        feeds.removeAll()
         channelHistory.removeAll()
         images.removeAllObjects()
         pages.removeAllObjects()
         generation = UUID()
+    }
+
+    private var feeds = [[String]:(UUID,Task<SiteWorkPage,Error>)]()
+    func sharedFeed(_ key:[String], load:@escaping @MainActor () async throws -> SiteWorkPage) async throws -> SiteWorkPage {
+        if let pending=feeds[key] { return try await pending.1.value }
+        let id=UUID()
+        let task=Task { try await load() }
+        feeds[key]=(id,task)
+        defer { if feeds[key]?.0 == id { feeds[key]=nil } }
+        return try await task.value
     }
 
     func page(_ key: [String]) -> [SiteWork]? {

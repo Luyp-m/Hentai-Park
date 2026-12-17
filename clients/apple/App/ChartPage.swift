@@ -1077,6 +1077,7 @@ struct VisitMeter: ViewModifier {
     let tr: (String)->String
     let open: (InstalledSite)->Void
     let browse: ()->Void
+    var embedded=false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.usageAllowed) private var allowed
     @AppStorage("park.usage.disabled") private var disabled = false
@@ -1106,7 +1107,7 @@ struct VisitMeter: ViewModifier {
 
     var body: some View {
         VStack {
-            ParkSheetTitle(title:tr("网站排行"),closeLabel:tr("完成")) { dismiss() }.padding(.horizontal)
+            if !embedded { ParkSheetTitle(title:tr("网站排行"),closeLabel:tr("完成")) { dismiss() }.padding(.horizontal) }
             List {
                 Toggle(tr("个人统计"),isOn:Binding(get:{ !disabled },set:{ disabled = !$0 }))
                 if allowed && !disabled {

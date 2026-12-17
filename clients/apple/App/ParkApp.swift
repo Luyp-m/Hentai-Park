@@ -298,8 +298,6 @@ struct ParkApp: App {
         let revision = usageSequence, id = windowID
         Task { await PersonalSites.shared.window(id,revision:revision,active:active,restricted:restricted) }
     }
-    @SceneStorage("park.section") private var group = 0
-    @State private var destination: LibraryDestination?
     @Environment(\.scenePhase) private var phase
     #if os(macOS)
     @EnvironmentObject private var desktop: DesktopActivation
@@ -337,7 +335,7 @@ struct ParkApp: App {
                     let hide = (inactive && (settings.secureScreen == true || settings.appLock == true))
                         || (captured && (settings.secureScreen == true || settings.appLock == true))
                     let collect = !hide && !inactive && !usageDisabled && settings.incognito == false
-                    LibraryWindow(access: access, group: $group, destination: $destination)
+                    LibraryWindow(access: access)
                         .environment(\.usageAllowed,collect)
                         .onAppear { publishUsage(collect, restricted:usageDisabled || settings.incognito != false) }
                         .onChange(of:[collect,usageDisabled,settings.incognito != false]) { flags in
@@ -377,9 +375,9 @@ struct ParkApp: App {
 }
 
 #if os(macOS)
-private struct LibraryNavigationKey: FocusedValueKey { typealias Value = (Int) -> Void }
+private struct LibraryNavigationKey: FocusedValueKey { typealias Value = (RootID) -> Void }
 private extension FocusedValues {
-    var navigateLibrary: ((Int) -> Void)? {
+    var navigateLibrary: ((RootID) -> Void)? {
         get { self[LibraryNavigationKey.self] }
         set { self[LibraryNavigationKey.self] = newValue }
     }
@@ -390,8 +388,8 @@ private extension FocusedValues {
     @FocusedValue(\.navigateLibrary) private var navigate
     var body: some Commands {
         CommandMenu(access.tr("书库")) {
-            ForEach(Array(librarySections.enumerated()), id: \.offset) { index, label in
-                Button(access.tr(label)) { navigate?(index) }
+            ForEach(Array(RootLayout.standard.roots.enumerated()), id: \.element) { index, root in
+                Button(access.tr(root.label.title)) { navigate?(root) }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
                     .disabled(navigate == nil || access.locked)
             }
@@ -442,7 +440,7 @@ private struct ScreenCapture: UIViewRepresentable {
 }
 #endif
 
-private let librarySections = ["发现", "收藏", "下载", "我的"]
+
 
 @MainActor
 private final class LibraryModel: ObservableObject {
@@ -511,10 +509,32 @@ private enum LibraryDestination {
     @State private var interactionSources = Set<String>()
     @StateObject private var historyUndo=HistoryUndo()
     @StateObject private var siteDisplayOrder = SiteDisplayOrder()
-    @Binding var group: Int
+    @SceneStorage("park.section") private var legacy = -1
+    @SceneStorage("park.root.selection.v1") private var sceneRoot = ""
+    @AppStorage(RootLayout.key) private var savedLayout = Data()
+    @State private var routes = [RootID:LibraryDestination]()
+    @State private var anchors = [RootID:NovelReaderAnchor]()
+    @State private var panel: NavigationPanel?
+    @State private var directoryRoot: RootID?
+    @State private var editingLayout = false
+    @State private var deferPersonal = false
+    private var restricted: Bool { access.privacy?.incognito != false }
+    private var layout: RootLayout { RootLayout.read(savedLayout) }
+    private var roots: [RootID] { layout.visible(privateMode:restricted) }
+    private var group: RootID { layout.initial(scene:sceneRoot,legacy:legacy,privateMode:restricted) }
+    private var activeRoot: RootID { directoryRoot ?? group }
+    private var destination: LibraryDestination? {
+        get { routes[activeRoot] }
+        nonmutating set { routes[activeRoot] = newValue }
+    }
+    private func binding(_ root: RootID) -> Binding<LibraryDestination?> {
+        Binding(get:{ routes[root] },set:{ routes[root] = $0 })
+    }
+    private enum NavigationPanel: String, Identifiable {
+        case directory, subscriptions
+        var id: String { rawValue }
+    }
     @State private var retry = 0
-    @Binding var destination: LibraryDestination?
-    @State private var novelAnchor: NovelReaderAnchor?
     @State private var expandedDownloads = Set<LibraryWorkID>()
     @State private var downloadMode = "list"
     @State private var savingDownloadMode = false
@@ -524,8 +544,6 @@ private enum LibraryDestination {
     @State private var historyNovelAnchor: NovelReaderAnchor?
     @State private var showingComicExports = false
     @State private var scheduledBackupFailed = false
-    private let labels = librarySections
-    private let symbols = ["safari", "heart", "arrow.down.circle", "person.crop.circle"]
     @Environment(\.sizeCategory) private var textSize
     @Environment(\.scenePhase) private var phase
     #if os(iOS)
@@ -534,9 +552,19 @@ private enum LibraryDestination {
     @Environment(\.privacyObscured) private var obscured
 
     private func openNotification() {
-        guard phase == .active, !obscured, let sceneIdentifier, notices.take(scene: sceneIdentifier) else { return }
-        group = 1
-        destination = .subscriptions
+        if restricted {
+            if let sceneIdentifier { _ = notices.take(scene:sceneIdentifier) }
+            return
+        }
+        guard phase == .active, panel == nil, !editingLayout, presentedHistory == nil,
+              RootLayout.permitsNotice(adult:access.privacy?.adultConfirmed == true,
+                  onboarded:access.privacy?.onboarded == true,locked:access.locked,
+                  obscured:obscured,privateMode:restricted),
+              let sceneIdentifier, notices.take(scene:sceneIdentifier) else { return }
+        if layout.noticeTarget(libraryBusy:routes[.library] != nil) == .library {
+            choose(.library)
+            routes[.library] = .subscriptions
+        } else { panel = .subscriptions }
     }
     #else
     @Environment(\.privacyObscured) private var obscured
@@ -554,7 +582,7 @@ private enum LibraryDestination {
                 HStack(spacing: 0) {
                     if geometry.size.width >= (textSize.isAccessibilityCategory ? 1280 : 1000) {
                         List {
-                            ForEach(labels.indices, id: \.self) { index in
+                            ForEach(roots) { index in
                                 Button { choose(index) } label: { rootLabel(index) }
                                     .accessibilityAddTraits(group == index ? [.isSelected] : [])
                             }
@@ -570,6 +598,32 @@ private enum LibraryDestination {
                 }
             } else { compact }
         }
+        .onAppear { sceneRoot = group.rawValue }
+        .onChange(of:savedLayout) { _ in
+            sceneRoot = group.rawValue
+            routes = routes.filter { roots.contains($0.key) }
+            anchors = anchors.filter { roots.contains($0.key) }
+        }
+        .parkPanel(item:$panel,onDismiss:{
+            if let id=directoryRoot { routes[id]=nil; anchors[id]=nil }
+            directoryRoot=nil
+        }) { item in
+            if !obscured && !access.locked {
+                if item == .directory { directory }
+                else if !restricted, let session=model.session {
+                    SubscriptionPage(session:session,locale:access.locale,incognito:false,tr:access.tr,back:{ panel=nil })
+                } else { ProgressView() }
+            }
+        }
+        #if os(iOS)
+        .parkPanel(isPresented:$boardOpen) {
+            if let session=model.session,!restricted,!obscured {
+                LocalSiteBoard(session:session,locale:access.locale,tr:access.tr,
+                    open:{ site in boardOpen=false; destination = .site(site) },
+                    browse:{ boardOpen=false; destination = .sites }).parkSheet()
+            }
+        }
+        #endif
         .environmentObject(siteDisplayOrder)
         .safeAreaInset(edge:.bottom) {
             if presentedHistory == nil && !obscured { HistoryUndoBar(tr:access.tr) }
@@ -598,8 +652,15 @@ private enum LibraryDestination {
             previews.forgetUpdates()
         }
         .onChange(of: access.privacy?.incognito) { _ in
+            deferPersonal = !restricted && group.personal
             downloads.updatePrivacy(access.privacy?.incognito != false)
             previews.reset(); previews.forgetUpdates(); siteDisplayOrder.clear()
+            routes.removeAll(); anchors.removeAll()
+            historyReader=nil; presentedHistory=nil; historyNovelAnchor=nil
+            panel=nil; directoryRoot=nil; editingLayout=false; boardOpen=false
+            shelf.finishSelection(); downloadSelection.finish()
+            shelf.activity=0; shelf.term=""; downloadSelection.query=""
+            sceneRoot=group.rawValue
         }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in previews.reset() }
@@ -624,6 +685,7 @@ private enum LibraryDestination {
         .onDisappear { pendingDownloadRefresh?.cancel(); pendingDownloadRefresh = nil; previews.reset(); model.close() }
         #if os(iOS)
         .onAppear { openNotification() }
+        .onChange(of:panel) { value in if value == nil { openNotification() } }
         .onChange(of: notices.pending) { _ in openNotification() }
         .onChange(of: sceneIdentifier) { _ in openNotification() }
         .onChange(of: obscured) { _ in openNotification() }
@@ -650,21 +712,29 @@ private enum LibraryDestination {
             await session.close()
         }
         #if os(macOS)
-        .focusedSceneValue(\.navigateLibrary, choose)
+        .focusedSceneValue(\.navigateLibrary, visit)
         #endif
     }
 
-    init(access: LibraryAccess, group: Binding<Int>, destination: Binding<LibraryDestination?>) {
-        self.access = access
-        self._group = group
-        self._destination = destination
+    private func visit(_ root:RootID) {
+        guard !access.locked, !obscured, !restricted || !root.personal else { return }
+        if roots.contains(root) { panel=nil; choose(root) }
+        else { directoryRoot=root; panel = .directory }
     }
 
-    private func choose(_ index: Int) {
-        if index != group { ParkStyle.feedback(); shelf.finishSelection(); downloadSelection.finish(); destination = nil; group = index }
+    private func choose(_ root: RootID) {
+        guard roots.contains(root), !access.locked else { return }
+        deferPersonal=false
+        if root != group {
+            ParkStyle.feedback()
+            shelf.finishSelection()
+            downloadSelection.finish()
+            if case .chapter? = routes[group] { pop(group) }
+        }
+        sceneRoot = root.rawValue
     }
 
-    private var selection: Binding<Int> { Binding(get: { group }, set: { choose($0) }) }
+    private var selection: Binding<RootID> { Binding(get:{group},set:{ choose($0) }) }
 
     private var downloadCount: Int {
         (model.works ?? []).reduce(model.gameTransfers) { count, item in
@@ -672,17 +742,17 @@ private enum LibraryDestination {
         }
     }
 
-    private func rootLabel(_ index: Int) -> some View {
-        Label(access.tr(labels[index]), systemImage: symbols[index])
+    private func rootLabel(_ index: RootID) -> some View {
+        Label(access.tr(index.label.title), systemImage: index.label.icon)
     }
 
     private var sectionPicker: some View {
         Picker(access.tr("书库"), selection: selection) {
-            ForEach(labels.indices, id: \.self) { index in Text(access.tr(labels[index])).tag(index) }
+            ForEach(roots) { index in Text(access.tr(index.label.title)).tag(index) }
         }.pickerStyle(.segmented).labelsHidden().padding()
     }
 
-    private var pageTitle: String {
+    private func pageTitle(_ destination:LibraryDestination?) -> String {
         switch destination {
         case .reverseImage: return access.tr("图片反搜")
         case .authorPlaylists: return access.tr("播放列表")
@@ -706,63 +776,63 @@ private enum LibraryDestination {
         }
     }
 
+    private var tabContent: some View {
+        TabView(selection:selection) {
+            ForEach(roots) { root in
+                stack(root)
+                    .tabItem { rootLabel(root) }
+                    .badge(root == .downloads ? downloadCount : 0)
+                    .tag(root)
+            }
+        }.id(restricted)
+    }
+
     @ViewBuilder private var compact: some View {
+        #if os(iOS)
+        tabContent
+        #else
+        if destination != nil { detail(showBack:true) }
+        else { VStack(alignment:.leading) { sectionPicker; section(group) } }
+        #endif
+    }
+
+    @ViewBuilder private func stack(_ root:RootID) -> some View {
+        let presented = Binding(get:{ routes[root] != nil },set:{ if !$0 { pop(root) } })
         #if os(iOS)
         if #available(iOS 16, *) {
             NavigationStack {
-                TabView(selection: selection) {
-                    ForEach(labels.indices, id: \.self) { index in
-                        section(index).tabItem { rootLabel(index) }.badge(index == 2 ? downloadCount : 0).tag(index)
-                    }
-                }
-                .toolbar(destination == nil ? .hidden : .visible, for: .navigationBar)
-                .navigationDestination(isPresented: Binding(
-                    get: { destination != nil },
-                    set: { if !$0 { leaveChapter() } }
-                )) {
-                    switch destination {
-                    case .chapter(let key):
-                        if model.works?.contains(where: { $0.source == key.source && $0.workId == key.workId && $0.media == "video" }) == true {
-                            detail(showBack: true).toolbar(.hidden, for: .navigationBar)
-                        } else {
-                            detail(showBack: false).navigationTitle(pageTitle).toolbar(.visible, for: .navigationBar)
+                section(root)
+                    .toolbar(.hidden,for:.navigationBar)
+                    .navigationDestination(isPresented:presented) {
+                        if case .chapter(let key)? = routes[root] {
+                            let video = model.works?.contains { $0.source==key.source && $0.workId==key.workId && $0.media=="video" } == true
+                            detail(showBack:video,root:root)
+                                .navigationTitle(pageTitle(routes[root]))
                                 .navigationBarTitleDisplayMode(.inline)
+                                .toolbar(video ? .hidden : .visible,for:.navigationBar)
+                                .toolbar(.hidden,for:.tabBar)
+                        } else {
+                            detail(showBack:true,root:root)
+                                .environment(\.parkStack,true)
+                                .navigationTitle(pageTitle(routes[root]))
+                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbar(.visible,for:.navigationBar)
                         }
-                    default:
-                        detail(showBack: true)
-                            .environment(\.parkStack, true)
-                            .navigationTitle(pageTitle)
-                            .navigationBarTitleDisplayMode(.inline)
-                            .toolbar(.visible, for: .navigationBar)
                     }
-                }
             }
         } else {
             NavigationView {
                 ZStack {
-                    NavigationLink(isActive: Binding(
-                        get: { destination != nil },
-                        set: { presented in if !presented { leaveChapter() } }
-                    )) {
-                        if case .chapter? = destination {
-                            detail(showBack: false)
-                        } else {
-                            detail(showBack: true).navigationBarHidden(true)
-                        }
-                    } label: { EmptyView() }
-                    .accessibilityHidden(true)
-                    TabView(selection: selection) {
-                        ForEach(labels.indices, id: \.self) { index in
-                            section(index).tabItem { rootLabel(index) }.badge(index == 2 ? downloadCount : 0).tag(index)
-                        }
-                    }
-                }
-                .navigationBarHidden(true)
+                    NavigationLink(isActive:presented) {
+                        if case .chapter? = routes[root] { detail(showBack:false,root:root) }
+                        else { detail(showBack:true,root:root).navigationBarHidden(true) }
+                    } label: { EmptyView() }.accessibilityHidden(true)
+                    section(root)
+                }.navigationBarHidden(true)
             }.navigationViewStyle(.stack)
         }
         #else
-        if destination != nil { detail(showBack: true) }
-        else { VStack(alignment: .leading) { sectionPicker; section(group) } }
+        if presented.wrappedValue { detail(showBack:true,root:root) } else { section(root) }
         #endif
     }
 
@@ -775,10 +845,91 @@ private enum LibraryDestination {
     }
     @AppStorage("park.blocks") private var blocks = HomeBlocks.original
     @AppStorage("park.hiddenBlocks") private var hiddenBlocks = ""
-    @ViewBuilder private func section(_ index: Int) -> some View {
-        if index == 3 {
+    private var moreButton: some View {
+        Button { panel = .directory } label: {
+            Image(systemName:"ellipsis.circle").font(.title3).frame(width:44,height:44)
+        }.buttonStyle(.borderless).accessibilityLabel(access.tr("全部功能"))
+            .accessibilityIdentifier("root-more")
+    }
+
+    private func heading(_ root:RootID) -> some View {
+        HStack {
+            Text(access.tr(root.label.title)).parkHeading()
+            Spacer()
+            if directoryRoot == nil { moreButton }
+        }.listRowSeparator(.hidden)
+    }
+
+    private var availableRoots: [RootID] {
+        RootID.allCases.filter { root in
+            #if os(macOS)
+            if root == .siteRank || root == .browser { return false }
+            #endif
+            return !restricted || !root.personal
+        }
+    }
+
+    @ViewBuilder private var directory: some View {
+        VStack(spacing:0) {
+            ParkSheetTitle(title:access.tr("全部功能"),closeLabel:access.tr("完成")) { panel=nil }
+                .padding(.horizontal)
+            if let root=directoryRoot {
+                stack(root)
+            } else {
+                List {
+                    ForEach(availableRoots) { root in
+                        Button { visit(root) } label: {
+                            Label(access.tr(root.label.title),systemImage:root.label.icon)
+                                .frame(minHeight:38)
+                        }
+                    }
+                    Section {
+                        Button { panel=nil; destination = .settings } label: {
+                            Label(access.tr("应用设置"),systemImage:"gearshape")
+                        }
+                    }
+                }.parkList()
+            }
+        }.parkSheet()
+    }
+
+    @ViewBuilder private func alternate(_ root:RootID, session:ProgressSession) -> some View {
+        VStack(spacing:0) {
+            heading(root).padding(.horizontal)
+            switch root {
+            case .search:
+                AggregateSearchPage(session:session,locale:access.locale,incognito:restricted,tr:access.tr,back:{},embedded:true)
+            case .sites:
+                SourceDirectory(session:session,locale:access.locale,incognito:restricted,tr:access.tr,close:{})
+            case .charts:
+                ChartPage(session:session,locale:access.locale,incognito:restricted,tr:access.tr,back:{})
+            case .later:
+                if !restricted { List { LaterShelf(session:session,locale:access.locale,tr:access.tr) }.parkList() }
+            case .history:
+                if !restricted { HistoryShelf(session:session,locale:access.locale,incognito:false,tr:access.tr,resume:open) }
+            #if os(iOS)
+            case .siteRank:
+                if !restricted {
+                    LocalSiteBoard(session:session,locale:access.locale,tr:access.tr,
+                                   open:{ destination = .site($0) },browse:{ destination = .sites },embedded:true)
+                }
+            case .browser:
+                CustomSiteList(incognito:restricted,tr:access.tr,embedded:true)
+            #endif
+            default: EmptyView()
+            }
+        }.environment(\.parkRootHeading,access.tr(root.label.title))
+    }
+
+    @ViewBuilder private func section(_ index: RootID) -> some View {
+        if index.personal && (restricted || deferPersonal) {
+            VStack {
+                heading(index).padding(.horizontal)
+                if !restricted { Button(access.tr("继续")) { deferPersonal=false } }
+            }
+        } else if index == .me {
             List {
-                Text(access.tr(labels[index])).parkHeading()
+                heading(index)
                 Section {
                     if access.privacy?.incognito == false {
                         ParkLink(title:access.tr("浏览历史"),symbol:"clock.fill",tone:.orange) { openHistory(.all) }
@@ -812,22 +963,32 @@ private enum LibraryDestination {
                 #endif
             }.parkList()
         } else if model.failed {
+            heading(index).padding(.horizontal)
             Text(access.tr("加载失败"))
             Button(access.tr("重试")) { retry += 1 }
+        } else if !RootLayout.standard.roots.contains(index), let session=model.session {
+            alternate(index,session:session)
         } else if let rows = model.works {
-            let home = HomePolicy.visible(blocks,hidden:hiddenBlocks,personal:access.privacy?.incognito == false)
-            let filtered = index == 1 ? shelf.rows(rows) : index == 2 ? downloadSelection.rows(rows) : rows.filter { $0.historyMs != nil && !model.hiddenHistory.contains($0.libraryID) && !historyUndo.hides($0) }
-            let damaged = index == 2 && !downloadSelection.offlineOnly && (downloadSelection.status == nil || downloadSelection.status == 4)
+            let home = index == .discover ? ["f"] : HomePolicy.visible(blocks,hidden:hiddenBlocks,personal:access.privacy?.incognito == false)
+            let filtered = index == .library ? shelf.rows(rows) : index == .downloads ? downloadSelection.rows(rows) : rows.filter { $0.historyMs != nil && !model.hiddenHistory.contains($0.libraryID) && !historyUndo.hides($0) }
+            let damaged = index == .downloads && !downloadSelection.offlineOnly && (downloadSelection.status == nil || downloadSelection.status == 4)
                 ? rows.filter { $0.invalidDownload && downloadSelection.matches($0) && downloadSelection.matchesKind($0) } : []
             List {
-                if index == 0 {
+                if index == .home {
                     HStack {
-                        Text(access.tr(labels[index])).parkHeading()
+                        Text(access.tr(index.label.title)).parkHeading()
                         Spacer()
                         HomeBlocks(order:$blocks,hidden:$hiddenBlocks,session:model.session,access:access,refresh:$homeRefresh,works:rows,privateMode:access.privacy?.incognito != false,tr:access.tr,editRequest:editRequest)
+                        if directoryRoot == nil { moreButton }
                     }.listRowSeparator(.hidden)
-                } else { Text(access.tr(labels[index])).parkHeading() }
-                if index == 2 {
+                } else { heading(index) }
+                if index == .discover {
+                    ParkLink(title:access.tr("搜索"),symbol:"magnifyingglass",tone:.blue) { destination = .search }
+                    ParkLink(title:access.tr("全部站点"),symbol:"globe",tone:.teal) { destination = .sites }
+                    ParkLink(title:access.tr("作品排行"),symbol:"chart.bar.fill",tone:.orange) { destination = .rankings }
+                    if let showBoard { ParkLink(title:access.tr("网站排行"),symbol:"globe",tone:.indigo,action:showBoard) }
+                }
+                if index == .downloads {
                     if let session = model.session {
                         Picker(access.tr("下载"), selection: Binding(get: { downloadMode }, set: { mode in
                             guard !savingDownloadMode, mode != downloadMode else { return }
@@ -857,18 +1018,18 @@ private enum LibraryDestination {
                         }
                     }
                 }
-                if index == 2 && downloads.failed {
+                if index == .downloads && downloads.failed {
                     Text(access.tr("下载失败"))
                     Button(access.tr("重试")) { downloads.refresh(); retry += 1 }
                 }
-                if index == 0 && !home.contains("d") {
+                if index == .home && !home.contains("d") {
                     Button { destination = .search } label: { Label(access.tr("搜索"),systemImage:"magnifyingglass") }
                     if home.isEmpty {
                         Text(access.tr("暂无内容")+" · "+access.tr("首页布局"))
                     }
                 }
-                ForEach(index == 0 ? home : ["h"], id: \.self) { block in
-                if index == 0 && block == "l" {
+                ForEach(index == .home || index == .discover ? home : ["h"], id: \.self) { block in
+                if index == .home && block == "l" {
                     if let session = model.session, access.privacy?.incognito == false {
                         LaterShelf(session:session,locale:access.locale,tr:access.tr)
                     }
@@ -881,22 +1042,21 @@ private enum LibraryDestination {
                 }
                 if block == "d" {
                     DiscoveryActions(tr: access.tr, search: { destination = .search },
-                        history: { openHistory(.all) }, charts: { destination = .rankings }, board: showBoard,
+                        history: restricted ? nil : { openHistory(.all) }, charts: { destination = .rankings }, board: showBoard,
                         sites: { destination = .sites }, subscriptions: { destination = .subscriptions })
-                        #if os(iOS)
-                        .parkPanel(isPresented:$boardOpen) {
-                            if let session = model.session, access.privacy?.incognito == false {
-                                LocalSiteBoard(session:session,locale:access.locale,tr:access.tr,
-                                    open:{ site in boardOpen=false; destination = .site(site) },
-                                    browse:{ boardOpen=false; destination = .sites }).parkSheet()
-                            }
-                        }
-                        .onChange(of:access.privacy?.incognito) { if $0 != false { boardOpen = false } }
-                        #endif
                     ParkLink(title: access.tr("图片反搜"), symbol: "photo", tone: .indigo) { destination = .reverseImage }
                     ParkLink(title: access.tr("播放列表"), symbol: "music.note.list", tone: .pink) { destination = .authorPlaylists }
                 }
-                if index == 1 {
+                if index == .library {
+                    DisclosureGroup(access.tr("更多")) {
+                        if !restricted {
+                            Button(access.tr("浏览历史")) { openHistory(.all) }
+                            Button(access.tr("稍后看")) { visit(.later) }
+                            Button(access.tr("继续看")) { openHistory(.all) }
+                            Button(access.tr("已关注作者")) { destination = .search }
+                        }
+                        Button(access.tr("下载")) { visit(.downloads) }
+                    }
                     ParkLink(title: access.tr("书库更新"), symbol: "books.vertical.fill", tone: .indigo) { destination = .updates(shelf.category) }
                     ParkLink(title: access.tr("订阅更新"), symbol: "bell.fill", tone: .pink) { destination = .subscriptions }
                     if let session = model.session {
@@ -906,19 +1066,19 @@ private enum LibraryDestination {
                     }
                 }
                 if block == "h" {
-                Section(header: Text(access.tr(index == 0 ? "继续看" : labels[index])).onLongPressGesture { if index == 0 { editRequest += 1 } }) {
-                    if index == 2, let session=model.session {
+                Section(header: Text(access.tr(index == .home ? "继续看" : index.label.title)).onLongPressGesture { if index == .home { editRequest += 1 } }) {
+                    if index == .downloads, let session=model.session {
                         GameQueueRows(session:session,media:downloadSelection.kind,status:downloadSelection.status,offlineOnly:downloadSelection.offlineOnly,
                                       query:downloadSelection.query,bySize:downloadSelection.bySize,
                                       showEmpty:filtered.isEmpty && damaged.isEmpty,tr:access.tr)
-                    } else if filtered.isEmpty && damaged.isEmpty { Text(access.tr(["没有继续阅读的作品","还没有收藏","没有下载任务"][index])) }
-                    if index == 1, let session = model.session {
+                    } else if filtered.isEmpty && damaged.isEmpty { Text(access.tr(index == .home ? "没有继续阅读的作品" : index == .library ? "还没有收藏" : "没有下载任务")) }
+                    if index == .library, let session = model.session {
                         ShelfWorkGrid(options: shelf, works: filtered, session: session, tr: access.tr,
                             details: showDetails, open: open)
                     } else {
                         ForEach(filtered, id: \.libraryID) { work in
                             VStack(alignment: .leading, spacing: 8) {
-                                if index == 2, downloadSelection.selecting {
+                                if index == .downloads, downloadSelection.selecting {
                                     let selected = downloadSelection.selected.contains(work.libraryID)
                                     Button {
                                         if selected { downloadSelection.selected.remove(work.libraryID) }
@@ -929,7 +1089,7 @@ private enum LibraryDestination {
                                     }
                                     .accessibilityLabel(Text(work.title))
                                     .accessibilityAddTraits(selected ? [.isSelected] : [])
-                                } else if index == 0, let chapter = work.historyChapter,
+                                } else if index == .home, let chapter = work.historyChapter,
                                    ["comic","novel","video","voice","bundle"].contains(work.media), work.contentDomain != "live" {
                                     Button { open(work, chapter) } label: {
                                         ResumeTile(work: work, featured: filtered.first?.libraryID == work.libraryID)
@@ -956,19 +1116,19 @@ private enum LibraryDestination {
                                             Button(chapter.title) { open(work, chapter.id) }
                                                 .buttonStyle(.borderless)
                                         }
-                                        if index == 2, work.media == "comic", let session = model.session {
+                                        if index == .downloads, work.media == "comic", let session = model.session {
                                             ComicExportActions(jobs: downloads.exports, work: work, session: session, tr: access.tr)
                                         }
                                     }
-                                } else if index != 2 {
+                                } else if index != .downloads {
                                     Button(work.title) { destination = .work(work) }
                                 } else { DownloadSummary(work: work, tr: access.tr) }
 
-                                if index == 2, downloadSelection.bySize, let bytes = downloadSelection.sizes[work.libraryID] {
+                                if index == .downloads, downloadSelection.bySize, let bytes = downloadSelection.sizes[work.libraryID] {
                                     Text(ByteCountFormatter.string(fromByteCount:Int64(clamping:bytes),countStyle:.file))
                                         .font(.caption.monospacedDigit()).foregroundColor(.secondary)
                                 }
-                                if index == 2, !downloadSelection.selecting, work.downloaded, !work.invalidDownload,
+                                if index == .downloads, !downloadSelection.selecting, work.downloaded, !work.invalidDownload,
                                    let session = model.session {
                                     if work.source != "local" && work.pendingDeletion == nil {
                                         WorkDownloadProgress(work: work, session: session, tr: access.tr)
@@ -980,15 +1140,15 @@ private enum LibraryDestination {
                                     }
                                     DownloadRemovalMenu(work: work, session: session, tr: access.tr)
                                 }
-                                if index == 2, !downloadSelection.selecting, work.source != "local", work.media != "bundle" {
+                                if index == .downloads, !downloadSelection.selecting, work.source != "local", work.media != "bundle" {
                                     Button(access.tr("作品详情")) { destination = .work(work) }
                                         .buttonStyle(.borderless)
                                 }
-                                if index == 2, !downloadSelection.selecting, work.downloaded, !work.invalidDownload,
+                                if index == .downloads, !downloadSelection.selecting, work.downloaded, !work.invalidDownload,
                                    work.pendingDeletion == nil, let session = model.session {
                                     DownloadCategoryButton(work: work, session: session, tr: access.tr)
                                 }
-                                if index == 2, !downloadSelection.selecting, let state = work.downloadStatus, state != 3,
+                                if index == .downloads, !downloadSelection.selecting, let state = work.downloadStatus, state != 3,
                                    !work.invalidDownload, work.pendingDeletion == nil, let session = model.session {
                                     let resume = state == 2 || state == 4
                                     HStack {
@@ -1001,9 +1161,9 @@ private enum LibraryDestination {
                                     }
                                 }
                             }.accessibilityElement(children: .contain)
-                             .modifier(DownloadRowSelectionMenu(enabled: index == 2 && work.downloaded && !work.invalidDownload,
+                             .modifier(DownloadRowSelectionMenu(enabled: index == .downloads && work.downloaded && !work.invalidDownload,
                                                                 work: work, selection: downloadSelection, tr: access.tr))
-                             .modifier(HistoryRowMenu(enabled: index == 0, work: work, session: model.session,
+                             .modifier(HistoryRowMenu(enabled: index == .home, work: work, session: model.session,
                                                       offersInteractions: interactionSources.contains(work.source),
                                                       tr: access.tr, detail: { destination = .work(work) }))
                         }
@@ -1019,14 +1179,18 @@ private enum LibraryDestination {
                         capabilities: { interactionSources = Set($0.filter(\.interaction).map(\.key)) }) { destination = .site($0) }
                 }
                 }
-            }.parkList().parkDismissKeyboard().modifier(HomeRefresh(enabled: index == 0, refresh: { homeRefresh += 1 }))
+            }.parkList().parkDismissKeyboard().modifier(HomeRefresh(enabled: index == .home || index == .discover, refresh: { homeRefresh += 1 }))
+        } else {
+            heading(index).padding(.horizontal)
+            ProgressView()
         } else { ParkPlaceholder().frame(maxWidth: .infinity, maxHeight: .infinity) }
     }
 
-    @ViewBuilder private func detail(showBack: Bool, history: Bool = false) -> some View {
-        let route = history ? $historyReader : $destination
-        let back: () -> Void = history ? { historyReader = nil; historyNovelAnchor = nil; retry += 1 } : leaveChapter
-        let anchor = history ? $historyNovelAnchor : $novelAnchor
+    @ViewBuilder private func detail(showBack: Bool, history: Bool = false, root:RootID? = nil) -> some View {
+        let owner = root ?? activeRoot
+        let route = history ? $historyReader : binding(owner)
+        let back: () -> Void = history ? { historyReader = nil; historyNovelAnchor = nil; retry += 1 } : { pop(owner) }
+        let anchor = history ? $historyNovelAnchor : Binding<NovelReaderAnchor?>(get:{anchors[owner]},set:{anchors[owner]=$0})
         if case .history(let scope)? = route.wrappedValue, let session = model.session {
             HistoryShelf(session: session, locale: access.locale, incognito: access.privacy?.incognito == true,
                          tr: access.tr, scope: scope, resume: open)
@@ -1061,7 +1225,7 @@ private enum LibraryDestination {
             ReferenceDirectory(session: session, library: library, domain: domain, sites: sources, locale: access.locale,
                 incognito: access.privacy?.incognito == true, tr: access.tr, back: back)
         } else if case .sites? = route.wrappedValue, let session = model.session {
-            SourceDirectory(session:session, locale:access.locale, incognito:access.privacy?.incognito==true, tr:access.tr, close:leaveChapter)
+            SourceDirectory(session:session, locale:access.locale, incognito:access.privacy?.incognito==true, tr:access.tr, close:back)
         } else if case .manageSites? = route.wrappedValue, let session = model.session, let library = InstalledSources.library {
             SiteOrderView(session: session, library: library, locale: access.locale, tr: access.tr, back: back)
         } else if case .preview(let site, let preview)? = route.wrappedValue, let session = model.session, let library = InstalledSources.library {
@@ -1108,6 +1272,7 @@ private enum LibraryDestination {
         Binding(get:{historyReader != nil},set:{shown in if !shown{historyReader=nil;historyNovelAnchor=nil}})
     }
     private func openHistory(_ scope: HistoryShelf.Scope) {
+        guard !restricted else { return }
         #if os(iOS)
         if #available(iOS 16, *), UIDevice.current.userInterfaceIdiom == .phone {
             destination = .history(scope)
@@ -1117,9 +1282,9 @@ private enum LibraryDestination {
         presentedHistory = scope
     }
 
-    private func leaveChapter() {
-        guard let current = destination else { return }
-        destination = nil
+    private func pop(_ root:RootID) {
+        guard let current=routes.removeValue(forKey:root) else { return }
+        anchors[root]=nil
         switch current {
         case .settings, .categories, .manageSites, .chapter, .work, .tavernHistory, .updates, .recordings, .localTavern:
             retry += 1
@@ -2078,8 +2243,10 @@ private struct HomeRefresh: ViewModifier {
                     })) {
                         Button(tr("搜索")) { search(option.id) }
                             .accessibilityIdentifier("domain-search:" + option.id)
-                        Button(tr("浏览历史")) { history(option.id) }
-                            .accessibilityIdentifier("domain-history:" + option.id)
+                        if !incognito {
+                            Button(tr("浏览历史")) { history(option.id) }
+                                .accessibilityIdentifier("domain-history:" + option.id)
+                        }
                         if !catalogs.isEmpty {
                             Button(tr("搜索作品资料")) { references(option.id, catalogs) }
                                 .accessibilityIdentifier("domain-references:" + option.id)
@@ -2360,7 +2527,9 @@ private struct HomeRefresh: ViewModifier {
                     manualRetry = false
                     page = try await prompt.perform(fetch)
                 } else {
-                    page = try await fetch(nil)
+                    page = try await previews.sharedFeed(key) {
+                        try await session.sitePage(library,site:site,keyword:"",page:1,cursor:nil,confirmation:nil)
+                    }
                 }
                 try Task.checkCancellation()
                 guard token == previews.generation, key == feedKey else { return }

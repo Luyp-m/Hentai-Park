@@ -78,6 +78,11 @@ public struct RootLayout: Codable, Equatable, Sendable {
         return resolve(candidate, privateMode: privateMode)
     }
 
+    public enum NoticeTarget { case library, temporary }
+    public func noticeTarget(libraryBusy:Bool) -> NoticeTarget {
+        roots.contains(.library) && !libraryBusy ? .library : .temporary
+    }
+
     public static func permitsNotice(adult: Bool, onboarded: Bool, locked: Bool, obscured: Bool, privateMode: Bool) -> Bool {
         adult && onboarded && !locked && !obscured && !privateMode
     }

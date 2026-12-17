@@ -708,6 +708,7 @@ struct CustomSiteList: View {
   let incognito: Bool
   let tr: (String) -> String
   @Environment(\.dismiss) private var dismiss
+  var embedded=false
   @AppStorage("park.custom.web.origins") private var saved = ""
   @AppStorage("park.custom.web.pages") private var savedPages=""
   @State private var draft = ""
@@ -716,7 +717,7 @@ struct CustomSiteList: View {
   private var sites: [String] { incognito ? [] : saved.split(separator: "\n").map(String.init) }
   var body: some View {
     VStack {
-      ParkSheetTitle(title: tr("自定义网站"), closeLabel: tr("完成")) { dismiss() }
+      if !embedded { ParkSheetTitle(title: tr("自定义网站"), closeLabel: tr("完成")) { dismiss() } }
       Text(tr("原站网页可能直接显示未模糊的图片。")).font(.footnote).foregroundColor(.secondary)
       HStack {
         TextField("https://example.com", text: $draft).keyboardType(.URL).textInputAutocapitalization(.never)

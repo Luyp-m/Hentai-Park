@@ -7,6 +7,7 @@ import SwiftUI
   let incognito: Bool
   let tr: (String) -> String
   let back: () -> Void
+  var embedded=false
   var initialKeyword = ""
   var category: String? = nil
   var preferred: String? = nil
@@ -163,7 +164,7 @@ import SwiftUI
 
   private var searchHeader: some View {
     HStack(spacing: 8) {
-      if !nativeBar { ParkBack(title: tr("返回"), action: back) }
+      if !nativeBar && !embedded { ParkBack(title: tr("返回"), action: back) }
       ParkSearchField(text: $query, focus: $typing, tr: tr, identifier: "aggregate-keyword",
                       submit: { submit() }, clear: {
         term = ""; group = nil; rows = []; revision += 1; pendingSearch = false

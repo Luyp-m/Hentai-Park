@@ -99,7 +99,7 @@ struct DiscoveryActions: View {
     @AppStorage("park.shortcuts.v1") private var shortcutData=Data()
     let tr: (String) -> String
     let search: () -> Void
-    let history: () -> Void
+    let history: (() -> Void)?
     let charts: () -> Void
     let board: (() -> Void)?
     let sites: () -> Void
@@ -121,7 +121,7 @@ struct DiscoveryActions: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .top), count: size.isAccessibilitySize ? 2 : layout.columns), spacing: 14) {
                 ForEach(layout.order.filter { !layout.hidden.contains($0) },id:\.self) { key in
                     switch key {
-                    case "浏览历史": shortcut(key, "clock.arrow.circlepath", .indigo, history)
+                    case "浏览历史": if let history { shortcut(key, "clock.arrow.circlepath", .indigo, history) }
                     case "作品排行": shortcut(key, "chart.bar.fill", .orange, charts)
                     case "网站排行": if let board { shortcut(key,"globe",.blue,board) }
                     case "全部站点": shortcut(key, "square.grid.2x2.fill", .teal, sites)
@@ -223,7 +223,16 @@ extension EnvironmentValues {
     }
 }
 
+private struct RootHeadingKey: EnvironmentKey { static let defaultValue = "" }
+extension EnvironmentValues {
+    var parkRootHeading:String {
+        get { self[RootHeadingKey.self] }
+        set { self[RootHeadingKey.self]=newValue }
+    }
+}
+
 struct ParkHeader<Actions: View>: View {
+    @Environment(\.parkRootHeading) private var rootHeading
     let title: String
     let backTitle: String
     let back: () -> Void
@@ -248,8 +257,10 @@ struct ParkHeader<Actions: View>: View {
 
     private var inline: some View {
         HStack {
-            ParkBack(title: backTitle, action: back)
-            Text(title).font(.headline).lineLimit(1)
+            if rootHeading != title {
+                ParkBack(title: backTitle, action: back)
+                Text(title).font(.headline).lineLimit(1)
+            }
             Spacer()
             actions()
         }.parkToolbar()
