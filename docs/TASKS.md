@@ -41,3 +41,7 @@
 ## 第二轮更新 · 0.17.2 (94)
 
 第二轮以[验收矩阵](ios-round2-acceptance.md)为准。R01 PASS，R02–R13 PARTIAL。核心测试 58 Rust、15 JS、19 XCTest 通过。独立包 0.17.2 (94) 已覆盖安装。保留 dev、main 和 U04 BLOCKED。
+
+## 第三轮 · 0.17.2 (95)
+
+dev 为主力分支，独立包 95 覆盖 94，真机启动受锁屏限制。正式包 90 保留。U04 BLOCKED。 见[第三轮验收](ios-round3-acceptance.md)。

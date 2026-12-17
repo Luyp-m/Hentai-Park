@@ -21,7 +21,7 @@
 | IR07 | P0 | PARTIAL | ParkApp.swift、park-runtime | 保留隔离、锁屏、安全屏幕 | Rust 会话与跨域测试 | 真实账号及录屏 | fbd7cff |
 | IR08 | P0 | PARTIAL | App | 新页面与旧导航并存 | 双构建和启动 | 手势及完整功能实机 | 9d55945 |
 | IR09 | P0 | PASS | ios-regression-matrix.md | 保留项列于下表 | 按文件和测试核查 | 仅矩阵完成 | 9d55945 |
-| IR10 | P0 | BLOCKED | TASKS.md | 未合入 dev | 分支复核 | 独立审查、真机验收与本人确认 | 9d55945 |
+| IR10 | P0 | PARTIAL | TASKS.md | 原 9d55945 时未合入，现已合入 dev | 分支复核 | 独立审查及真机验收保留 | 95f7a967 |
 | WR01 | P1 | PARTIAL | website-coverage-audit.md | 50 域静态核对 | 本地逐域矩阵、10 关联和 40 网页 | 完整能力、别名与可用性未实测 | ce26ed5 |
 | WR02 | P1 | PARTIAL | SourceDirectory.swift、IsolatedSitePage.swift | 网页分区、搜索、同主机排重 | 编译、手查 URL 入口 | 独立启用状态及上次检测时间 | 9d55945 |
 | WR03 | P1 | PARTIAL | ParkStyle.swift、ParkApp.swift | 首页独立网站排行 | 双构建 | 真机点击 | 7c176cd |
@@ -76,3 +76,7 @@
 ## 第二轮更新 · 0.17.2 (94)
 
 [第二轮复核](ios-round2-acceptance.md)按原项保留证据，不将局部通过等同整项通过。
+
+## 第三轮 · 0.17.2 (95)
+
+IR10 的分支合入已在 95f7a967 完成。原 42 行为历史快照，分支合入不代表真机验收。IR06 与 U04 仍 BLOCKED。 见[第三轮验收](ios-round3-acceptance.md)。
