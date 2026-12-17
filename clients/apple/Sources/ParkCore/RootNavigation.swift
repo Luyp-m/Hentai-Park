@@ -82,6 +82,11 @@ public struct RootLayout: Codable, Equatable, Sendable {
         return try JSONEncoder().encode(self)
     }
 
+    // All functions includes hidden tabs. Never derive it from the displayed order.
+    public func directory(privateMode: Bool) -> [RootID] {
+        RootID.allCases.filter { !privateMode || !$0.personal }
+    }
+
     public func visible(privateMode: Bool) -> [RootID] {
         guard privateMode else { return roots }
         var safe = roots.filter { !$0.personal }

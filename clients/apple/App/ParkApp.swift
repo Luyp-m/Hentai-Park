@@ -570,66 +570,24 @@ private enum LibraryDestination {
     @Environment(\.privacyObscured) private var obscured
     #endif
 
-    var body: some View {
-        GeometryReader { geometry in
-            let fitsColumns = geometry.size.width >= (textSize.isAccessibilityCategory ? 1024 : 740)
-            #if os(iOS)
-            let wide = UIDevice.current.userInterfaceIdiom == .pad && fitsColumns
-            #else
-            let wide = fitsColumns
-            #endif
-            if wide {
-                HStack(spacing: 0) {
-                    if geometry.size.width >= (textSize.isAccessibilityCategory ? 1280 : 1000) {
-                        List {
-                            ForEach(roots) { index in
-                                Button { choose(index) } label: { rootLabel(index) }
-                                    .accessibilityAddTraits(group == index ? [.isSelected] : [])
-                            }
-                        }.listStyle(.sidebar).frame(width: 180)
-                        Divider()
-                    }
-                    VStack(alignment: .leading) {
-                        if geometry.size.width < (textSize.isAccessibilityCategory ? 1280 : 1000) { sectionPicker }
-                        section(group)
-                    }.frame(minWidth: 420, maxWidth: min(520, geometry.size.width * 0.44))
-                    Divider()
-                    detail(showBack: true).frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            } else { compact }
+    // A hidden root runs inside the directory sheet. Present its sheets from that host.
+    private func secondaryPanels<Content: View>(_ content: Content, inDirectory: Bool) -> some View {
+        func scoped<T>(_ source: Binding<T>, idle: T) -> Binding<T> {
+            Binding(get: { (panel == .directory) == inDirectory ? source.wrappedValue : idle },
+                    set: { if (panel == .directory) == inDirectory { source.wrappedValue = $0 } })
         }
-        .onAppear { sceneRoot = group.rawValue }
-        .onChange(of:savedLayout) { _ in
-            sceneRoot = group.rawValue
-            routes = routes.filter { roots.contains($0.key) }
-            anchors = anchors.filter { roots.contains($0.key) }
-        }
-        .parkPanel(isPresented:editorPresentation(inDirectory:false)) { layoutEditor }
-        .parkPanel(item:$panel,onDismiss:{
-            if let id=directoryRoot { routes[id]=nil; anchors[id]=nil }
-            directoryRoot=nil
-        }) { item in
-            if !obscured && !access.locked {
-                if item == .directory { directory }
-                else if !restricted, let session=model.session {
-                    SubscriptionPage(session:session,locale:access.locale,incognito:false,tr:access.tr,back:{ panel=nil })
-                } else { ProgressView() }
-            }
-        }
+        return content
         #if os(iOS)
-        .parkPanel(isPresented:$boardOpen) {
-            if let session=model.session,!restricted,!obscured {
+        .parkPanel(isPresented:scoped($boardOpen, idle:false)) {
+            if let session=model.session,!restricted {
                 LocalSiteBoard(session:session,locale:access.locale,tr:access.tr,
                     open:{ site in boardOpen=false; destination = .site(site) },
                     browse:{ boardOpen=false; destination = .sites }).parkSheet()
+                    .opacity(obscured ? 0 : 1).accessibilityHidden(obscured).allowsHitTesting(!obscured)
             }
         }
         #endif
-        .environmentObject(siteDisplayOrder)
-        .safeAreaInset(edge:.bottom) {
-            if presentedHistory == nil && !obscured { HistoryUndoBar(tr:access.tr) }
-        }
-        .parkPanel(item: $presentedHistory) { scope in
+        .parkPanel(item: scoped($presentedHistory, idle:nil)) { scope in
             if let session = model.session {
                 HistoryShelf(session: session, locale: access.locale, incognito: access.privacy?.incognito == true, tr: access.tr, scope: scope, resume: { work, chapter in
                     historyNovelAnchor = nil
@@ -639,10 +597,41 @@ private enum LibraryDestination {
                     .safeAreaInset(edge:.bottom) { HistoryUndoBar(tr:access.tr) }
             }
         }
-        .parkPanel(isPresented: $showingComicExports) {
+        .parkPanel(isPresented: scoped($showingComicExports, idle:false)) {
             if let session = model.session {
                 ComicExportShelf(jobs: downloads.exports, session: session, tr: access.tr)
             }
+        }
+    }
+
+    var body: some View {
+        secondaryPanels(columns, inDirectory: false)
+        .onAppear { sceneRoot = group.rawValue }
+        .onChange(of:savedLayout) { _ in
+            if let root=directoryRoot, roots.contains(root) {
+                directoryRoot=nil
+                panel=nil
+            }
+            sceneRoot = group.rawValue
+            routes = routes.filter { roots.contains($0.key) }
+            anchors = anchors.filter { roots.contains($0.key) }
+        }
+        .parkPanel(isPresented:editorPresentation(inDirectory:false)) { layoutEditor }
+        .parkPanel(item:$panel,onDismiss:{
+            if let id=directoryRoot { routes[id]=nil; anchors[id]=nil }
+            directoryRoot=nil
+        }) { item in
+            Group {
+                if item == .directory { directory }
+                else if !restricted, let session=model.session {
+                    SubscriptionPage(session:session,locale:access.locale,incognito:false,tr:access.tr,back:{ panel=nil })
+                } else { ProgressView() }
+            }.opacity(obscured || access.locked ? 0 : 1)
+             .accessibilityHidden(obscured || access.locked).allowsHitTesting(!obscured && !access.locked)
+        }
+        .environmentObject(siteDisplayOrder)
+        .safeAreaInset(edge:.bottom) {
+            if presentedHistory == nil && !obscured { HistoryUndoBar(tr:access.tr) }
         }
         .environmentObject(previews)
         .environmentObject(historyUndo)
@@ -658,7 +647,7 @@ private enum LibraryDestination {
             previews.reset(); previews.forgetUpdates(); siteDisplayOrder.clear()
             routes.removeAll(); anchors.removeAll()
             historyReader=nil; presentedHistory=nil; historyNovelAnchor=nil
-            panel=nil; directoryRoot=nil; editingLayout=false; boardOpen=false
+            panel=nil; directoryRoot=nil; editingLayout=false; boardOpen=false; showingComicExports=false
             shelf.finishSelection(); downloadSelection.finish()
             shelf.activity=0; shelf.term=""; downloadSelection.query=""
             sceneRoot=group.rawValue
@@ -715,6 +704,36 @@ private enum LibraryDestination {
         #if os(macOS)
         .focusedSceneValue(\.navigateLibrary, visit)
         #endif
+    }
+
+    private var columns: some View {
+        GeometryReader { geometry in
+            let fitsColumns = geometry.size.width >= (textSize.isAccessibilityCategory ? 1024 : 740)
+            #if os(iOS)
+            let wide = UIDevice.current.userInterfaceIdiom == .pad && fitsColumns
+            #else
+            let wide = fitsColumns
+            #endif
+            if wide {
+                HStack(spacing: 0) {
+                    if geometry.size.width >= (textSize.isAccessibilityCategory ? 1280 : 1000) {
+                        List {
+                            ForEach(roots) { index in
+                                Button { choose(index) } label: { rootLabel(index) }
+                                    .accessibilityAddTraits(group == index ? [.isSelected] : [])
+                            }
+                        }.listStyle(.sidebar).frame(width: 180)
+                        Divider()
+                    }
+                    VStack(alignment: .leading) {
+                        if geometry.size.width < (textSize.isAccessibilityCategory ? 1280 : 1000) { sectionPicker }
+                        section(group)
+                    }.frame(minWidth: 420, maxWidth: min(520, geometry.size.width * 0.44))
+                    Divider()
+                    detail(showBack: true).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else { compact }
+        }
     }
 
     private func visit(_ root:RootID) {
@@ -858,15 +877,15 @@ private enum LibraryDestination {
             Text(access.tr(root.label.title)).parkHeading()
             Spacer()
             if directoryRoot == nil { moreButton }
-        }.listRowSeparator(.hidden)
+        }.parkHideSeparator()
     }
 
     private var availableRoots: [RootID] {
-        RootID.allCases.filter { root in
+        layout.directory(privateMode:restricted).filter { root in
             #if os(macOS)
             if root == .siteRank || root == .browser { return false }
             #endif
-            return !restricted || !root.personal
+            return true
         }
     }
 
@@ -893,19 +912,19 @@ private enum LibraryDestination {
             ParkSheetTitle(title:access.tr("全部功能"),closeLabel:access.tr("完成")) { panel=nil }
                 .padding(.horizontal)
             if let root=directoryRoot {
-                stack(root)
+                secondaryPanels(stack(root), inDirectory: true)
             } else {
                 List {
-                    ForEach(availableRoots) { root in
-                        Button { visit(root) } label: {
-                            Label(access.tr(root.label.title),systemImage:root.label.icon)
-                                .frame(minHeight:38)
-                        }
-                    }
                     Section {
                         layoutButton
                         Button { panel=nil; destination = .settings } label: {
                             Label(access.tr("应用设置"),systemImage:"gearshape")
+                        }
+                    }
+                    ForEach(availableRoots) { root in
+                        Button { visit(root) } label: {
+                            Label(access.tr(root.label.title),systemImage:root.label.icon)
+                                .frame(minHeight:38)
                         }
                     }
                 }.parkList()
@@ -1003,7 +1022,7 @@ private enum LibraryDestination {
                         Spacer()
                         HomeBlocks(order:$blocks,hidden:$hiddenBlocks,session:model.session,access:access,refresh:$homeRefresh,works:rows,privateMode:access.privacy?.incognito != false,tr:access.tr,editRequest:editRequest)
                         if directoryRoot == nil { moreButton }
-                    }.listRowSeparator(.hidden)
+                    }.parkHideSeparator()
                 } else { heading(index) }
                 if index == .discover {
                     ParkLink(title:access.tr("搜索"),symbol:"magnifyingglass",tone:.blue) { destination = .search }
@@ -1205,8 +1224,8 @@ private enum LibraryDestination {
             }.parkList().parkDismissKeyboard().modifier(HomeRefresh(enabled: index == .home || index == .discover, refresh: { homeRefresh += 1 }))
         } else {
             heading(index).padding(.horizontal)
-            ProgressView()
-        } else { ParkPlaceholder().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            ParkPlaceholder().frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     @ViewBuilder private func detail(showBack: Bool, history: Bool = false, root:RootID? = nil) -> some View {
@@ -3528,7 +3547,7 @@ private struct AppleSettingsForm<Content: View>: View {
         .buttonStyle(.borderedProminent)
         .disabled(choosingInterests && categories.isEmpty)
         #if os(macOS)
-        .keyboardShortcut(choosingInterests ? .defaultAction : nil)
+        .parkDefaultAction(choosingInterests)
         #endif
     }
 

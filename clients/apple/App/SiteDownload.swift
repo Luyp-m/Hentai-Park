@@ -187,7 +187,7 @@ import SwiftUI
           Spacer()
           Button(tr(descending ? "倒序" : "正序")) { descending.toggle() }
           Button(tr("管理章节")) { choose([]) }
-        }.font(.subheadline).buttonStyle(.bordered).buttonBorderShape(.capsule)
+        }.font(.subheadline).buttonStyle(.bordered).parkCapsuleBorder()
         if loadFailed { Button(tr("重试")) { revision += 1 } }
         if work.chapters.count > 8 {
           ParkLocalSearch(text: $filter, prompt: tr("搜索章节"), tr: tr)

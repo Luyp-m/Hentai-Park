@@ -2009,7 +2009,7 @@ private enum DetailDestination: Hashable, Identifiable {
           Label(tr(work.media == "video" ? "播放" : resume == nil ? "开始阅读" : "继续阅读"),
                 systemImage: work.media == "video" ? "play.fill" : "book.fill")
             .font(.headline).frame(maxWidth: .infinity, minHeight: 40)
-        }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).disabled(!progressReady)
+        }.buttonStyle(.borderedProminent).parkCapsuleBorder().disabled(!progressReady)
         .task(id: progressAttempt) {
           progressReady = false
           progressFailed = false

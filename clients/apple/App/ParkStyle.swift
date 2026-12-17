@@ -42,7 +42,7 @@ extension View {
             .padding(.top, 6)
             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
             .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+            .parkHideSeparator()
     }
 }
 
@@ -130,7 +130,7 @@ struct DiscoveryActions: View {
                 }
             }
         }.buttonStyle(.plain).padding(.bottom, 5)
-            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).parkHideSeparator()
     }
 
     private func shortcut(_ key: String, _ symbol: String, _ tone: Color, _ action: @escaping () -> Void) -> some View {
@@ -409,7 +409,7 @@ struct ParkFilterStrip<Content: View>: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 9) { content() }
                 .font(.subheadline.weight(.medium))
-                .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                .buttonStyle(.bordered).parkCapsuleBorder()
                 .padding(.horizontal, 16)
         }.fixedSize(horizontal: false, vertical: true)
     }
@@ -1293,3 +1293,24 @@ private struct LaterTrash:View {
         }.parkSheet()
     }
 }
+
+extension View {
+    @ViewBuilder func parkHideSeparator() -> some View {
+        if #available(macOS 13, *) { self.listRowSeparator(.hidden) }
+        else { self }
+    }
+
+    @ViewBuilder func parkCapsuleBorder() -> some View {
+        if #available(macOS 14, *) { self.buttonBorderShape(.capsule) }
+        else { self }
+    }
+}
+
+#if os(macOS)
+extension View {
+    @ViewBuilder func parkDefaultAction(_ enabled:Bool) -> some View {
+        if enabled { self.keyboardShortcut(.defaultAction) }
+        else { self }
+    }
+}
+#endif
