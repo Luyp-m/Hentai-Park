@@ -55,7 +55,7 @@ struct ParkBack: View {
 }
 
 struct ParkLink: View {
-    private var metrics = ParkMetrics()
+    var metrics = ParkMetrics()
     @ScaledMetric(relativeTo:.body) private var iconEdge:CGFloat = 32
     let title: String
     let symbol: String
@@ -79,7 +79,7 @@ struct DiscoveryActions: View {
     @AppStorage("park.shortcuts.v1") private var shortcutData=Data()
     @ScaledMetric(relativeTo: .caption) private var shortcutWidth: CGFloat = 60
     @State private var available: CGFloat = 0
-    private var metrics = ParkMetrics()
+    var metrics = ParkMetrics()
     let tr: (String) -> String
     let search: () -> Void
     let history: (() -> Void)?
@@ -399,7 +399,7 @@ struct ParkSearchField: View {
 }
 
 struct ParkFilterStrip<Content: View>: View {
-    private var metrics = ParkMetrics()
+    var metrics = ParkMetrics()
     @ViewBuilder let content: () -> Content
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -1180,7 +1180,7 @@ private struct LaterTrash:View {
                         Text(tr(errorText))
                         Button(tr("重试")) { retry+=1 }
                         Button(tr("跳过")) { next() }
-                    } else { ProgressView() }
+                    } else { ParkLoading() }
                     Button(tr("停止"),action:close)
                 }
             }

@@ -173,8 +173,11 @@ enum InstalledSources {
           Button { managing = true } label: { Label(tr("站点管理"), systemImage: "slider.horizontal.3") }
         }
         if failed {
-          Button(tr("站点加载失败，请重试")) { retry += 1 }.padding()
-        } else if let sites {
+          Button { retry += 1 } label: {
+            Label(tr("站点加载失败，请重试"),systemImage:"arrow.clockwise")
+          }.buttonStyle(ParkActionStyle(kind:.secondary)).frame(maxWidth:.infinity)
+        }
+        if let sites {
           ParkSearchField(text: $siteQuery, focus: $siteFocus, tr: tr, identifier: "sites-filter",
                           submit: { siteFocus = false }, clear: {}, prompt: tr("搜索站点"))
             .padding(.horizontal)
@@ -251,7 +254,7 @@ enum InstalledSources {
           }.onChange(of:incognito) { _ in returnKey=nil; siteQuery=""; chosen=nil }
           }
         } else {
-          ParkPlaceholder()
+          if !failed { ParkPlaceholder() }
         }
       }.parkPanel(item:$inspecting) { site in
         SiteCapabilities(session:session,site:site,locale:locale,tr:tr)
@@ -1062,7 +1065,7 @@ enum SourceResultsMerge {
             Button(tr("重试")) { attempt += 1 }
           } else if loading {
             if works.isEmpty { ParkPlaceholder().listRowBackground(Color.clear) }
-            else { ProgressView().frame(maxWidth: .infinity) }
+            else if !refreshing { ParkLoading() }
           } else if next {
             ParkNextPage(tr:tr,automatic:automatic && !paused && !saveData && selected == nil && randomTarget == nil) {
               guard !loading, next, problem == nil else { return }
@@ -1317,7 +1320,7 @@ enum SourceResultsMerge {
         if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true } }
         Button(tr("重试")) { attempt += 1 }
       } else if loading {
-        ProgressView()
+        ParkLoading()
       } else if awaitingSearch {
         Text(tr(site.search == true ? "站点页不自动加载作品，输入关键词后搜索" : "此站点不支持搜索"))
       } else if next {
@@ -1749,7 +1752,7 @@ enum SourceResultsMerge {
       } else {
         VStack {
           ParkHeader(title: title, backTitle: tr("返回"), back: back) { EmptyView() }
-          if failed { Button(tr("站点加载失败，请重试")) { retry += 1 } } else { ProgressView() }
+          if failed { Button(tr("站点加载失败，请重试")) { retry += 1 } } else { ParkLoading() }
         }
       }
     }.task(id: retry) {
@@ -2288,9 +2291,9 @@ private enum DetailDestination: Hashable, Identifiable {
           } catch { if !Task.isCancelled { imageFailed = true } }
         }
       } else if let problem {
-        Text(tr(problem))
-              if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true } }
-        Button(tr("重试")) { attempt += 1 }
+        ParkEmptyState(icon:"exclamationmark.triangle",title:tr(problem),
+                       actionTitle:tr("重试"),action:{ attempt += 1 })
+        if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true } }
       } else {
         ParkPlaceholder().frame(maxHeight: .infinity, alignment: .top)
       }
@@ -2966,7 +2969,7 @@ private struct AuthorPlayRequest: Identifiable {
               }
             }
           }
-          if loading { ProgressView() }
+          if loading { ParkLoading() }
           else if let problem {
             Text(tr(problem))
             Button(tr("重试")) { attempt += 1 }

@@ -72,7 +72,7 @@ import SwiftUI
                         ForEach(authors,id: \.self) { Text($0).tag(Optional($0)) }
                     }
                 }
-            } else if !failed { ProgressView() }
+            } else if !failed { ParkLoading() }
             if failed { Button(tr("操作失败，请重试")) { revision += 1 } }
             HStack {
                 Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -161,7 +161,7 @@ import SwiftUI
                         })).disabled(active && item.canUnset == false)
                     }
                 }
-            } else if error == nil { ProgressView() }
+            } else if error == nil { ParkLoading() }
             if let error {
                 Text(tr(error))
                 if error != "本站未提供原站互动" { Button(tr("重试")) { reload += 1 } }
@@ -510,8 +510,11 @@ enum HistoryVisible {
                 ParkLocalSearch(text: $query, prompt: tr("搜索历史"), tr: tr).padding(.horizontal)
                     .onChange(of: query) { _ in clearSelection() }
                 if failed { Button(tr("操作失败，请重试")) { revision += 1 } }
-                if loading { ProgressView() }
-                else if visible.isEmpty { ParkEmpty(title:tr("没有匹配的记录"),symbol:"clock"); Spacer() }
+                if loading && visible.isEmpty { ParkLoading(fullPage:true) }
+                else if visible.isEmpty {
+                    if !failed { ParkEmpty(title:tr("没有匹配的记录"),symbol:"clock") }
+                    Spacer()
+                }
                 else if grid {
                     ScrollView {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), alignment: .leading)], alignment: .leading, spacing: 14) {

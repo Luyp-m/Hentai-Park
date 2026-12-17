@@ -20,9 +20,11 @@ import UniformTypeIdentifiers
     VStack(alignment: .leading) {
       ParkHeader(title: tr("作品排行"), backTitle: tr("返回"), back: back) { EmptyView() }
       if let error {
-        Text(tr(error)).padding(.horizontal)
-        Button(tr("重试")) { attempt += 1 }.padding(.horizontal)
-      } else if let charts, charts.isEmpty { Text(tr("暂无可用排行榜")).padding() }
+        ParkEmptyState(icon:"exclamationmark.triangle", title:tr(error),
+                       actionTitle:tr("重试"), action:{ attempt += 1 }).frame(maxHeight:.infinity)
+      } else if let charts, charts.isEmpty || active == nil {
+        ParkEmpty(title:tr("暂无可用排行榜"),symbol:"chart.bar").frame(maxHeight:.infinity)
+      }
       else if let charts, let active, let settings, let library = InstalledSources.library {
         ParkFilterStrip {
           Group {
@@ -41,10 +43,11 @@ import UniformTypeIdentifiers
         ChartResults(session: session, library: library, chart: active, charts: charts,
                      locale: locale, incognito: incognito, tr: tr, settings: settings) { self.settings = $0 }
           .id(active.id)
-      } else { ProgressView().padding() }
+      } else { ParkLoading(fullPage:true) }
     }
     .task(id: attempt) {
       guard charts == nil else { return }
+      error = nil
       do {
         guard let library = InstalledSources.library else { throw SiteReadError.malformed }
         async let preferences = session.chartSettings()
@@ -129,8 +132,8 @@ import UniformTypeIdentifiers
       if job != nil {
         HStack {
           ProgressView()
-          Button(tr("取消")) { job?.cancel() }
-        }
+          Button(tr("取消")) { job?.cancel() }.buttonStyle(ParkActionStyle(kind:.quiet))
+        }.frame(maxWidth:.infinity)
       }
       List {
         Section {
@@ -150,7 +153,7 @@ import UniformTypeIdentifiers
           }
         }
         if rows.isEmpty && job == nil {
-          Text(tr("没有匹配的统计数据")).foregroundColor(.secondary)
+          if error == nil { ParkEmpty(title:tr("没有匹配的统计数据"),symbol:"chart.bar") }
           if page == nil { Button(tr("重试")) { start() } }
           else if page?.options.isEmpty == false { Button(tr("全部")) { start(filters: WebsiteFilters()) } }
         }
@@ -427,7 +430,7 @@ import UniformTypeIdentifiers
         if let error { Text(tr(error)); Button(tr("重试")) { revision += 1 } }
         else if loading {
           if rows.isEmpty { ParkPlaceholder().listRowBackground(Color.clear) }
-          else { ProgressView().frame(maxWidth:.infinity) }
+          else if !refreshing { ParkLoading() }
         }
         else if more {
           ParkNextPage(tr:tr,automatic:automatic && !resolvedOnly && !localOnly && !saveData && !rows.isEmpty && search == nil && info == nil && work == nil) {
@@ -440,6 +443,10 @@ import UniformTypeIdentifiers
       }.parkList().refreshable {
         guard !loading else { return }
         refreshing = true; loading = true; revision += 1
+        let requested = revision
+        while loading && revision == requested && !Task.isCancelled {
+          do { try await Task.sleep(nanoseconds: 100_000_000) } catch { break }
+        }
       }
     } next: {
       if let resolved {
@@ -479,8 +486,8 @@ import UniformTypeIdentifiers
       guard !incognito, chart.kind == "work", let items = try? await session.libraryWorks() else { return }
       offline = Set(items.filter { $0.downloaded && !$0.invalidDownload && !$0.chapters.isEmpty && $0.pendingDeletion == nil }
         .flatMap { [resourceIdentity($0.title),resourceIdentity($0.workId)] }.filter { $0.count >= 4 })
-    }.task(id: revision) {
-      guard deliveredRevision != revision else { return }
+    }.task(id: revision) { [revision] in
+      guard self.revision == revision, deliveredRevision != revision else { return }
       loading = true; error = nil
       defer { if !Task.isCancelled { loading = false } }
       do {
@@ -505,6 +512,7 @@ import UniformTypeIdentifiers
           try await session.chartPage(library, chart: chart, page: reset ? 1 : page, offset: reset ? 0 : offset, cursor: reset ? nil : cursor, values: values, confirmation: $0, revealBlocked: revealBlocked)
         }
         try Task.checkCancellation()
+        guard self.revision == revision else { return }
         if reset { cancelCheck(); playableOnly = false; checks = [:]; resolvedOnly = false; localOnly = false; rows = []; offset = 0; page = 1; refreshing = false }
         let before = rows.count
         var ids = Set(rows.map(\.id))
@@ -775,7 +783,7 @@ import UniformTypeIdentifiers
         if rows.isEmpty { Text(tr("暂无内容")) }
         ForEach(rows, id: \.value) { choice($0) }
       } else if failed { Button(tr("重试")) { attempt += 1 } }
-      else { ProgressView() }
+      else { ParkLoading() }
     }.task(id: attempt) {
       failed = false
       do {
@@ -837,7 +845,7 @@ import UniformTypeIdentifiers
           } else {
             Text(row.title).font(.headline)
             if let error { Text(tr(error)); Button(tr("重试")) { attempt += 1 } }
-            else if loading { ProgressView() }
+            else if loading { ParkLoading() }
             else if references.isEmpty && works.isEmpty { Text(tr("未找到作品资料")) }
             else {
               Text(tr("选择作品"))
@@ -1130,19 +1138,25 @@ struct VisitMeter: ViewModifier {
                         Toggle(tr("仅可用站点"),isOn:$available)
                         if !hidden.isEmpty { Button(tr("重置")) { hidden = "" } }
                     }
-                    if failed { Button(tr("重试")) { revision += 1 } }
-                    else if let items {
-                        if items.isEmpty { Button(tr("全部站点")) { browse() } }
+                    if failed {
+                        Button { revision += 1 } label: { Label(tr("加载失败")+" · "+tr("重试"), systemImage:"arrow.clockwise") }
+                    }
+                    if let items {
+                        if items.isEmpty && !failed {
+                            ParkEmptyState(icon:"chart.bar",title:tr("暂无内容"),actionTitle:tr("全部站点"),action:browse)
+                        }
                         ForEach(SiteMetric.display(items,pin:pinned)) { item in
                             if item.id == pinned { Label(tr("置顶"), systemImage:"pin.fill").font(.caption) }
                             row(item)
                         }
-                    } else { ProgressView() }
+                    } else if !failed { ParkLoading() }
                 }
                 Section(header:Text(tr("数据管理"))) {
-                    Button(tr("网站统计")) { legacy = true }
+                    ParkLink(title:tr("网站统计"),symbol:"chart.bar",tone:.indigo) { legacy = true }
                     Button(tr("清空"),role:.destructive) { clearing = true }
                 }
+            }.parkList().refreshable {
+                if allowed && !disabled && !fetching { await load() }
             }
         }
         .confirmationDialog(tr("个人统计"),isPresented:$clearing) {
@@ -1211,9 +1225,20 @@ struct VisitMeter: ViewModifier {
         }
     }
 
+    @State private var fetchedQuery: String?
+    @State private var request = UUID()
+    @State private var fetching = false
+
     private func load() async {
-        items = nil; previous = [:]; failed = false
-        guard allowed, !disabled, let library = InstalledSources.library else { return }
+        let key = query
+        let token = UUID()
+        request = token
+        fetching = true
+        defer { if token == request { fetching = false } }
+        failed = false
+        if key != fetchedQuery { items = nil; previous = [:] }
+        guard allowed, !disabled else { sites = [:]; fetchedQuery = nil; return }
+        guard let library = InstalledSources.library else { failed = true; return }
         do {
             let catalog = try await session.sites(library)
             let map = Dictionary(catalog.map { ($0.key,$0) },uniquingKeysWith:{ first,_ in first })
@@ -1235,8 +1260,10 @@ struct VisitMeter: ViewModifier {
                  SiteMetric.ranked(past.filter { visible.contains($0.id) },by:mode,now:(Calendar.current.date(byAdding:.day,value:-days,to:now) ?? now).timeIntervalSince1970,browser:web.union(saved),noStars:noStars,noDownloads:noDownloads)]
             }.value
             try Task.checkCancellation()
+            guard key == query, request == token, allowed, !disabled else { return }
+            fetchedQuery = key
             sites = map; items = result[0]; previous = Dictionary(uniqueKeysWithValues:result[1].map { ($0.id,$0.rank) })
-        } catch { if !Task.isCancelled { failed = true } }
+        } catch { if !Task.isCancelled, key == query, request == token { failed = true } }
     }
 }
 #endif

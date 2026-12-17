@@ -52,7 +52,7 @@ struct ParkMetrics: DynamicProperty {
 }
 
 struct ParkListMetrics: ViewModifier {
-    private var metrics = ParkMetrics()
+    var metrics = ParkMetrics()
     @ViewBuilder func body(content: Content) -> some View {
         #if os(iOS)
         let list = content.listStyle(.insetGrouped)
@@ -81,7 +81,7 @@ struct ParkActionStyle: ButtonStyle {
     let kind: Kind
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorSchemeContrast) private var contrast
-    private var metrics = ParkMetrics()
+    var metrics = ParkMetrics()
     func makeBody(configuration: Configuration) -> some View {
         let tint: Color = kind == .destructive ? .red : .accentColor
         let primary = kind == .primary
@@ -1048,7 +1048,7 @@ enum ParkWorkMetadata {
 }
 
 @MainActor struct ParkWorkCard: View {
-    private var metrics = ParkMetrics()
+    var metrics = ParkMetrics()
     let session: ProgressSession
     let library: SourceLibrary
     let site: InstalledSite

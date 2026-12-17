@@ -174,7 +174,7 @@ import SwiftUI
           .frame(width: 44, height: 44)
       }.accessibilityLabel(Text(tr("搜索"))).accessibilityIdentifier("aggregate-submit")
         .disabled(scope == nil || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-    }.padding(.horizontal, 16).padding(.top, 4)
+    }.padding(.horizontal, ParkGap.page).padding(.vertical, ParkGap.s)
   }
 
   @ViewBuilder private var filters: some View {
@@ -399,7 +399,7 @@ import SwiftUI
               }.buttonStyle(.plain).id([row.site.key,item.id])
             } else { Text(item.title) }
           }
-          if row.busy && group != nil { ProgressView().frame(maxWidth: .infinity) }
+          if row.busy && group != nil { ParkLoading() }
           if let error = row.error {
             HStack {
               Text(tr(siteMessage(error))).font(.subheadline).foregroundColor(.secondary)
@@ -415,7 +415,9 @@ import SwiftUI
             ParkNextPage(tr:tr,automatic:!saveData && row.page % 5 != 0 && !row.items.isEmpty && selected == nil && active != nil) {
               Task { await active?.more(site:row.id) }
             }.id(row.page)
-          } else if row.items.isEmpty && !row.busy && row.error == nil { Text(tr("暂无内容")) }
+          } else if row.items.isEmpty && !row.busy && row.error == nil {
+            Label(tr("没有匹配的记录"),systemImage:"magnifyingglass").font(.subheadline).foregroundColor(.secondary)
+          }
         } header: {
           ParkSiteHeading(name: row.site.name ?? row.site.key, count: row.items.count)
         }
@@ -489,7 +491,7 @@ import SwiftUI
             Text(tr(status)).foregroundColor(.secondary)
             if scope == nil { Button(tr("重试")) { reload += 1 } }
           }.padding(.horizontal)
-        } else if scope == nil { ProgressView().frame(maxWidth: .infinity) }
+        } else if scope == nil { ParkLoading() }
         results
       }.parkEdgeBack(enabled:!nativeBar) {
         if group != nil { group = nil } else { back() }
@@ -595,7 +597,7 @@ import SwiftUI
           (resourceIdentity(key).count>=4 && resourceIdentity($0.workId)==resourceIdentity(key)))
       }
       if !Task.isCancelled && key == term { localItems = matches ?? [] }
-    }.task(id: revision) {
+    }.task(id: revision) { [revision] in
       guard let library = InstalledSources.library, let scope, !term.isEmpty else { return }
       let snapshotKey=cacheKey
       let cacheEnabled=useCache && !incognito && !metadataOnly && !revealBlocked && translatedWords.isEmpty
@@ -606,7 +608,7 @@ import SwiftUI
       active = batch
       await batch.start()
       for await snapshot in batch.updates {
-        guard !Task.isCancelled, active === batch else { break }
+        guard !Task.isCancelled, active === batch, self.revision == revision else { break }
         pendingSearch = false
         rows = snapshot
         if cacheEnabled && useCache && !cached && !snapshot.isEmpty &&

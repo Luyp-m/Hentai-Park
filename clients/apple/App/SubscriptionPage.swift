@@ -170,7 +170,7 @@ import SwiftUI
             }
           } else if status != nil {
             Button(tr("重试")) { retry += 1 }
-          } else { ProgressView() }
+          } else { ParkLoading() }
         }.id(displayedPage)
       }
     } next: {
@@ -193,6 +193,7 @@ import SwiftUI
         #endif
         let updated = try await session.subscriptionUpdates(after: pageStarts.last)
         try Task.checkCancellation()
+        if status == "加载失败" { status = nil }
         data = updated
       } catch { if !Task.isCancelled { status = "加载失败" } }
     }.parkPanel(item: $editor) { draft in
@@ -318,7 +319,7 @@ import SwiftUI
             if sources.isEmpty{Text(tr("暂无内容"))}
           }
           if let error{Text(tr(error));Button(tr("重试")){revision+=1}}
-          if loading{ProgressView()}
+          if loading{ParkLoading()}
         }
       }
     }.task(id:revision){
@@ -423,7 +424,7 @@ import SwiftUI
             MovieReader(key:ChapterKey(source:site.key,workId:clip.owner,chapterId:clip.id),title:clip.title,incognito:true,showBack:false,tr:tr,back:{shorts=false},library:library).id([site.key,clip.owner,clip.id])
           }else if !loading{Text(tr("暂无内容"))}
           if let error{Text(tr(error));Button(tr("重试")){retry+=1}}
-          else if loading{ProgressView()}
+          else if loading{ParkLoading()}
           else if more{Button(tr("加载更多")){replacement=false;retry+=1}}
         }
       }else if let album{
@@ -443,7 +444,7 @@ import SwiftUI
           if let error{Text(tr(error));Button(tr("重试")){
             if let failedOpen {opening=failedOpen;self.failedOpen=nil;self.error=nil}else{retry+=1}
           }}
-          else if loading{ProgressView()}
+          else if loading{ParkLoading()}
           else if more{Button(tr("加载更多")){replacement=false;retry+=1}}
           else if visible.isEmpty{Text(tr("暂无内容"))}
         }
@@ -527,7 +528,7 @@ private struct SubscriptionDraft: Identifiable {
               }
             }
           } else if error != nil { Button(tr("重试")) { attempt += 1 } }
-          else { ProgressView() }
+          else { ParkLoading() }
         }
         TextField(tr("订阅目标"), text: $input)
         TextField(tr("备注名称（可选）"), text: $label)
