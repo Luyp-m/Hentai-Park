@@ -585,11 +585,13 @@ import UniformTypeIdentifiers
         }.disabled(selection.selected.isEmpty)
         Button(tr("取消")) { selection.finish(); failed = false }
       } else {
+        if !works.isEmpty {
         HStack {
           Button(tr("批量选择")) { selection.selecting = true }.disabled(works.isEmpty)
           Spacer()
           Text(tr("匹配的任务") + " · " + String(works.count)).font(.caption).foregroundColor(.secondary)
         }.buttonStyle(.borderless)
+        }
         if works.contains(where: { $0.downloadStatus == 4 && $0.pendingDeletion == nil }) {
           queueButton(resume: true, selected: false, failuresOnly: true)
         }

@@ -515,7 +515,10 @@ private enum LibraryDestination {
     @State private var routes = [RootID:LibraryDestination]()
     @State private var anchors = [RootID:NovelReaderAnchor]()
     @State private var panel: NavigationPanel?
-    @State private var directoryRoot: RootID?
+    @State private var trail = DirectoryTrail()
+    private var directoryRoot: RootID? { trail.current }
+    @State private var suspendedMedia = Set<RootID>()
+    @State private var pagePositions = [RootID: NovelReaderAnchor]()
     @State private var editingLayout = false
     @State private var deferPersonal = false
     private var restricted: Bool { access.privacy?.incognito != false }
@@ -551,16 +554,31 @@ private enum LibraryDestination {
     @Environment(\.windowSceneIdentifier) private var sceneIdentifier
     @Environment(\.privacyObscured) private var obscured
 
-    private func openNotification() {
-        if restricted {
-            if let sceneIdentifier { _ = notices.take(scene:sceneIdentifier) }
-            return
-        }
-        guard phase == .active, panel == nil, !editingLayout, presentedHistory == nil,
-              RootLayout.permitsNotice(adult:access.privacy?.adultConfirmed == true,
-                  onboarded:access.privacy?.onboarded == true,locked:access.locked,
-                  obscured:obscured,privateMode:restricted),
-              let sceneIdentifier, notices.take(scene:sceneIdentifier) else { return }
+    private struct NoticeTrigger: Equatable {
+        let inbox: SubscriptionInbox
+        let scene: String?
+        let ready: Bool
+        let restricted: Bool
+    }
+
+    private var noticeTrigger: NoticeTrigger {
+        let clear = panel == nil && directoryRoot == nil && !editingLayout && presentedHistory == nil
+            && historyReader == nil && !boardOpen && !showingComicExports
+        let permitted = RootLayout.permitsNotice(adult:access.privacy?.adultConfirmed == true,
+            onboarded:access.privacy?.onboarded == true, locked:access.locked,
+            obscured:obscured, privateMode:restricted)
+        return NoticeTrigger(inbox:notices.pending, scene:sceneIdentifier,
+                             ready:phase == .active && clear && permitted, restricted:restricted)
+    }
+
+    private func openNotification(_ trigger: NoticeTrigger) async {
+        guard !trigger.inbox.isEmpty else { return }
+        if trigger.restricted { notices.discard(); return }
+        guard trigger.ready, let scene = trigger.scene else { return }
+        // Allow the previous sheet to finish dismissing. A gate change cancels this task.
+        do { try await Task.sleep(nanoseconds:400_000_000) } catch { return }
+        guard !Task.isCancelled, trigger == noticeTrigger, notices.take(scene:scene) else { return }
+        if case .subscriptions? = routes[group] { return }
         if layout.noticeTarget(libraryBusy:routes[.library] != nil) == .library {
             choose(.library)
             routes[.library] = .subscriptions
@@ -609,17 +627,21 @@ private enum LibraryDestination {
         .onAppear { sceneRoot = group.rawValue }
         .onChange(of:savedLayout) { _ in
             if let root=directoryRoot, roots.contains(root) {
-                directoryRoot=nil
+                sceneRoot = root.rawValue
+                trail = DirectoryTrail()
                 panel=nil
             }
             sceneRoot = group.rawValue
-            routes = routes.filter { roots.contains($0.key) }
-            anchors = anchors.filter { roots.contains($0.key) }
+            let retained = Set(roots + trail.path)
+            routes = routes.filter { retained.contains($0.key) }
+            anchors = anchors.filter { retained.contains($0.key) }
+            pagePositions = pagePositions.filter { retained.contains($0.key) }
+            suspendedMedia.formIntersection(retained)
         }
         .parkPanel(isPresented:editorPresentation(inDirectory:false)) { layoutEditor }
         .parkPanel(item:$panel,onDismiss:{
-            if let id=directoryRoot { routes[id]=nil; anchors[id]=nil }
-            directoryRoot=nil
+            for id in trail.path where !roots.contains(id) { clearTemporary(id) }
+            trail = DirectoryTrail()
         }) { item in
             Group {
                 if item == .directory { directory }
@@ -642,12 +664,15 @@ private enum LibraryDestination {
             previews.forgetUpdates()
         }
         .onChange(of: access.privacy?.incognito) { _ in
+            #if os(iOS)
+            notices.discard()
+            #endif
             deferPersonal = !restricted && group.personal
             downloads.updatePrivacy(access.privacy?.incognito != false)
             previews.reset(); previews.forgetUpdates(); siteDisplayOrder.clear()
-            routes.removeAll(); anchors.removeAll()
+            routes.removeAll(); anchors.removeAll(); pagePositions.removeAll(); suspendedMedia.removeAll()
             historyReader=nil; presentedHistory=nil; historyNovelAnchor=nil
-            panel=nil; directoryRoot=nil; editingLayout=false; boardOpen=false; showingComicExports=false
+            panel=nil; trail=DirectoryTrail(); editingLayout=false; boardOpen=false; showingComicExports=false
             shelf.finishSelection(); downloadSelection.finish()
             shelf.activity=0; shelf.term=""; downloadSelection.query=""
             sceneRoot=group.rawValue
@@ -674,16 +699,11 @@ private enum LibraryDestination {
         .onReceive(NotificationCenter.default.publisher(for: .parkHistoryChanged)) { _ in retry += 1 }
         .onDisappear { pendingDownloadRefresh?.cancel(); pendingDownloadRefresh = nil; previews.reset(); model.close() }
         #if os(iOS)
-        .onAppear { openNotification() }
-        .onChange(of:panel) { value in if value == nil { openNotification() } }
-        .onChange(of: notices.pending) { _ in openNotification() }
-        .onChange(of: sceneIdentifier) { _ in openNotification() }
-        .onChange(of: obscured) { _ in openNotification() }
+        .task(id:noticeTrigger) { [noticeTrigger] in await openNotification(noticeTrigger) }
         #endif
         .task(id: phase) {
             guard phase == .active else { return }
             #if os(iOS)
-            openNotification()
             await SigningStatus.reconcile(title: access.tr("签名到期"))
             #endif
             guard let session = try? await ProgressSession.openApplicationLibrary() else { return }
@@ -736,10 +756,22 @@ private enum LibraryDestination {
         }
     }
 
+    private func clearTemporary(_ root: RootID) {
+        routes[root] = nil
+        anchors[root] = nil
+        pagePositions[root] = nil
+        suspendedMedia.remove(root)
+    }
+
     private func visit(_ root:RootID) {
         guard !access.locked, !obscured, !restricted || !root.personal else { return }
         if roots.contains(root) { panel=nil; choose(root) }
-        else { directoryRoot=root; panel = .directory }
+        else {
+            let old = trail.path
+            trail.visit(root)
+            for prior in old where !trail.path.contains(prior) && !roots.contains(prior) { clearTemporary(prior) }
+            panel = .directory
+        }
     }
 
     private func choose(_ root: RootID) {
@@ -749,7 +781,8 @@ private enum LibraryDestination {
             ParkStyle.feedback()
             shelf.finishSelection()
             downloadSelection.finish()
-            if case .chapter? = routes[group] { pop(group) }
+            // Keep only route identity and reader anchors while the media view is unmounted.
+            if case .chapter? = routes[group] { suspendedMedia.insert(group) }
         }
         sceneRoot = root.rawValue
     }
@@ -919,7 +952,12 @@ private enum LibraryDestination {
             ParkSheetTitle(title:access.tr("全部功能"),closeLabel:access.tr("完成")) { panel=nil }
                 .padding(.horizontal)
             if let root=directoryRoot {
-                secondaryPanels(stack(root), inDirectory: true)
+                Button {
+                    if let prior = trail.back(), !roots.contains(prior) { clearTemporary(prior) }
+                } label: {
+                    Label(access.tr("返回"),systemImage:"chevron.backward")
+                }.buttonStyle(ParkActionStyle(kind:.quiet)).frame(maxWidth:.infinity,alignment:.leading)
+                secondaryPanels(stack(root), inDirectory: true).id(root)
             } else {
                 List {
                     Section {
@@ -1110,7 +1148,11 @@ private enum LibraryDestination {
                     }
                 }
                 if block == "h" {
-                Section(header: Text(access.tr(index == .home ? "继续看" : index.label.title)).onLongPressGesture { if index == .home { editRequest += 1 } }) {
+                Section(header: Group {
+                    if index == .home {
+                        Text(access.tr("继续看")).onLongPressGesture { editRequest += 1 }
+                    }
+                }) {
                     if index == .downloads, let session=model.session {
                         GameQueueRows(session:session,media:downloadSelection.kind,status:downloadSelection.status,offlineOnly:downloadSelection.offlineOnly,
                                       query:downloadSelection.query,bySize:downloadSelection.bySize,
@@ -1122,7 +1164,7 @@ private enum LibraryDestination {
                             Text(access.tr("没有继续阅读的作品")).font(.subheadline).foregroundColor(.secondary)
                         } else { ParkEmpty(title:access.tr("没有下载任务"),symbol:"arrow.down.circle") }
                     }
-                    if index == .library, let session = model.session {
+                    if index == .library, !filtered.isEmpty, let session = model.session {
                         ShelfWorkGrid(options: shelf, works: filtered, session: session, tr: access.tr,
                             details: showDetails, open: open)
                     } else {
@@ -1240,7 +1282,11 @@ private enum LibraryDestination {
         let owner = root ?? activeRoot
         let route = history ? $historyReader : binding(owner)
         let back: () -> Void = history ? { historyReader = nil; historyNovelAnchor = nil; retry += 1 } : { pop(owner) }
-        let anchor = history ? $historyNovelAnchor : Binding<NovelReaderAnchor?>(get:{anchors[owner]},set:{anchors[owner]=$0})
+        let anchor = history ? $historyNovelAnchor : Binding<NovelReaderAnchor?>(get:{anchors[owner]},set:{ value in
+            if case .chapter(let current)? = routes[owner], value == nil || current == value?.key {
+                anchors[owner] = value
+            }
+        })
         if case .history(let scope)? = route.wrappedValue, let session = model.session {
             HistoryShelf(session: session, locale: access.locale, incognito: access.privacy?.incognito == true,
                          tr: access.tr, scope: scope, resume: open)
@@ -1294,7 +1340,16 @@ private enum LibraryDestination {
         }) {
             let offline = work.media != "voice" && !work.invalidDownload && work.chapters.contains { $0.id == key.chapterId } && work.downloaded
             let online = offline ? nil : InstalledSources.library
-            if work.media == "bundle" {
+            if !history && owner != activeRoot {
+                Color.clear
+            } else if !history && suspendedMedia.contains(owner) && (work.media == "voice" || work.media == "video") {
+                VStack(spacing: ParkGap.l) {
+                    Text(work.title).font(.headline).multilineTextAlignment(.center)
+                    Button(access.tr("继续")) { suspendedMedia.remove(owner) }
+                        .buttonStyle(ParkActionStyle(kind:.primary))
+                    Button(access.tr("返回"),action:back).buttonStyle(ParkActionStyle(kind:.quiet))
+                }.padding()
+            } else if work.media == "bundle" {
                 BundleReaderPage(session: session, work: work, chapter: key.chapterId, incognito: access.privacy?.incognito == true,
                     tr: access.tr, back: back).id(key)
             } else if !offline && online==nil {
@@ -1313,7 +1368,14 @@ private enum LibraryDestination {
                              incognito: access.privacy?.incognito == true, showBack: showBack, tr: access.tr, back: back, library:online,
                              immersive: showBack, episodes: work.chapters, selectEpisode: { route.wrappedValue = .chapter($0) }).id(key)
             } else {
-                PageReader(incognito:access.privacy?.incognito==true,tr:access.tr,session:session,key:key,work:work,showBack:showBack,back:back,library:online,changeChapter: { route.wrappedValue = .chapter($0) }).id(key)
+                PageReader(incognito:access.privacy?.incognito==true,tr:access.tr,session:session,key:key,work:work,showBack:showBack,back:back,library:online,
+                    initialPage: !history && pagePositions[owner]?.key == key ? pagePositions[owner].map { Int($0.offset) } : nil,
+                    changeChapter: { route.wrappedValue = .chapter($0) },
+                    rememberPage: { index in
+                        if !history, case .chapter(let current)? = routes[owner], current == key {
+                            pagePositions[owner] = NovelReaderAnchor(key:key,offset:index)
+                        }
+                    }).id(key)
             }
         } else { Text(access.tr("选择作品")).foregroundColor(.secondary) }
     }
@@ -1334,7 +1396,7 @@ private enum LibraryDestination {
 
     private func pop(_ root:RootID) {
         guard let current=routes.removeValue(forKey:root) else { return }
-        anchors[root]=nil
+        anchors[root]=nil; pagePositions[root]=nil; suspendedMedia.remove(root)
         switch current {
         case .settings, .categories, .manageSites, .chapter, .work, .tavernHistory, .updates, .recordings, .localTavern:
             retry += 1
@@ -1455,6 +1517,7 @@ private extension UIWindow {
     var library:SourceLibrary? = nil
     var initialPage: Int? = nil
     var changeChapter: ((ChapterKey) -> Void)?
+    var rememberPage: ((Int32) -> Void)? = nil
     @State private var images: ChapterImages?
     @State private var image: CGImage?
     @State private var current: Int32 = 0
@@ -1761,7 +1824,10 @@ private extension UIWindow {
          }
          .onAppear { display.set(holdingDisplay) }
          .onChange(of: holdingDisplay) { display.set($0) }
-         .onDisappear { display.set(false); stopPrefetch() }
+         .onDisappear {
+             if image != nil { rememberPage?(current) }
+             display.set(false); stopPrefetch()
+         }
          .onChange(of:phase){state in if state != .active {stopPrefetch()} else {recheckVisiblePage()}}
          .onChange(of:obscured){hidden in if hidden {stopPrefetch()} else {recheckVisiblePage()}}
          .onChange(of:incognito){_ in visibleRead=nil;stopPrefetch()}

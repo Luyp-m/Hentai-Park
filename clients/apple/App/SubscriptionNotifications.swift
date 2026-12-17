@@ -6,16 +6,14 @@
 
   @MainActor final class SubscriptionNotifications: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let shared = SubscriptionNotifications()
-    struct Open: Equatable {
-      let id = UUID()
-      let scene: String?
-    }
-    @Published private(set) var pending: Open?
+    @Published private(set) var pending = SubscriptionInbox()
 
-    func take(scene: String?) -> Bool {
-      guard let open = pending, open.scene == nil || open.scene == scene else { return false }
-      pending = nil
-      return true
+    func take(scene: String) -> Bool {
+      pending.take(scene:scene, now:ProcessInfo.processInfo.systemUptime)
+    }
+
+    func discard() {
+      if !pending.isEmpty { pending = SubscriptionInbox() }
     }
 
     func requestPermission() async throws -> Bool {
@@ -56,7 +54,7 @@
       guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
         response.notification.request.content.userInfo["payload"] as? String == "subscriptions"
       else { return }
-      pending = Open(scene: response.targetScene?.session.persistentIdentifier)
+      pending.enqueue(scene:response.targetScene?.session.persistentIdentifier, now:ProcessInfo.processInfo.systemUptime)
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)

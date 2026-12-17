@@ -333,7 +333,7 @@ private enum NovelNotePanel: String, Identifiable {
       autoScroll=false
       pendingScroll=nil
       pending?.cancel()
-      if navigationAnchor?.key == key { navigationAnchor = nil }
+      if view != nil { navigationAnchor = NovelReaderAnchor(key:key,offset:sourcePosition) }
       speech.stop()
     }
     .onAppear { display.set(holdingDisplay) }
@@ -693,9 +693,9 @@ private enum NovelNotePanel: String, Identifiable {
           jump(Int32(clamping: note.offset))
         } else if let changeChapter {
           let next = ChapterKey(source: key.source, workId: key.workId, chapterId: note.chapterId)
-          navigationAnchor = NovelReaderAnchor(key: next, offset: Int32(clamping: note.offset))
           notePanel = nil
           changeChapter(next)
+          navigationAnchor = NovelReaderAnchor(key: next, offset: Int32(clamping: note.offset))
         }
       }
     }

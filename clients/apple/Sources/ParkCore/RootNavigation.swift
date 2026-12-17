@@ -158,3 +158,39 @@ public struct ShortcutLayout: Codable, Sendable {
         return max(1, (items + rows - 1) / rows)
     }
 }
+
+/// Notification taps all open the same inbox. Coalesce within each target window only.
+public struct SubscriptionInbox: Equatable, Sendable {
+    private struct Entry: Equatable, Sendable {
+        let scene: String?
+        let time: TimeInterval
+        let id = UUID()
+    }
+    private var entries: [Entry] = []
+    public init() {}
+    public var isEmpty: Bool { entries.isEmpty }
+
+    public mutating func enqueue(scene: String?, now: TimeInterval) {
+        entries.removeAll { $0.scene == scene || now - $0.time > 120 }
+        entries.append(Entry(scene: scene, time: now))
+    }
+
+    public mutating func take(scene: String, now: TimeInterval) -> Bool {
+        entries.removeAll { $0.time > now || now - $0.time > 120 }
+        let matches = entries.contains { $0.scene == scene || $0.scene == nil }
+        if matches { entries.removeAll { $0.scene == scene || $0.scene == nil } }
+        return matches
+    }
+}
+
+/// A directory may temporarily present roots absent from the configured tab bar.
+public struct DirectoryTrail: Sendable {
+    public private(set) var path: [RootID] = []
+    public init() {}
+    public var current: RootID? { path.last }
+    public mutating func visit(_ root: RootID) {
+        if let index = path.firstIndex(of: root) { path.removeSubrange(index...) }
+        path.append(root)
+    }
+    @discardableResult public mutating func back() -> RootID? { path.popLast() }
+}
