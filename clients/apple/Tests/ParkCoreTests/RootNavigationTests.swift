@@ -126,3 +126,114 @@ final class RootNavigationTests: XCTestCase {
         }
     }
 }
+
+final class NavigationExperienceTests: XCTestCase {
+    func testAutomaticAndNarrowLayouts() {
+        let layout = ShortcutLayout()
+        XCTAssertEqual((2...10).map { layout.gridCount(items:$0,capacity:5) }, [2,3,4,5,3,4,4,3,5])
+        XCTAssertEqual(layout.gridCount(items:5,capacity:4),3)
+        XCTAssertEqual(layout.gridCount(items:5,capacity:2),2)
+        XCTAssertEqual(layout.gridCount(items:0,capacity:0),1)
+        for n in 1...10 {
+            for width in 1...5 {
+                XCTAssertTrue((1...min(n,width)).contains(layout.gridCount(items:n,capacity:width)))
+            }
+        }
+    }
+
+    func testLegacyExplicitShortcutOrderSurvives() throws {
+        for value in [0,2,3,4,5] {
+            var custom = ShortcutLayout()
+            custom.columns = value
+            custom.order.reverse()
+            custom.hidden.insert(custom.order[0])
+            let saved = ShortcutLayout.read(try JSONEncoder().encode(custom))
+            XCTAssertEqual(saved.order,custom.order)
+            XCTAssertEqual(saved.hidden,custom.hidden)
+            XCTAssertEqual(saved.columns,value)
+            XCTAssertEqual(saved.gridCount(items:5,capacity:5),value == 0 ? 5 : value)
+        }
+        var invalid = ShortcutLayout()
+        invalid.columns = 1
+        XCTAssertEqual(ShortcutLayout.read(try JSONEncoder().encode(invalid)).columns,0)
+    }
+
+    func testDensityAndAccessibility() {
+        XCTAssertNotEqual(ParkDensity.key,RootLayout.key)
+        XCTAssertNil(ParkDensity(rawValue:"unknown"))
+        XCTAssertEqual(ParkDensity.standard.adjustment(accessibility:false),0)
+        XCTAssertLessThan(ParkDensity.compact.adjustment(accessibility:false),0)
+        XCTAssertEqual(ParkDensity.compact.adjustment(accessibility:true),0)
+        XCTAssertGreaterThan(ParkDensity.roomy.adjustment(accessibility:true),0)
+    }
+
+    func testSubscriptionCoalescingAndOwnership() {
+        var queue = SubscriptionInbox()
+        queue.enqueue(scene:"left",now:1)
+        queue.enqueue(scene:"right",now:2)
+        queue.enqueue(scene:"left",now:3)
+        XCTAssertFalse(queue.take(scene:"other",now:4))
+        XCTAssertTrue(queue.take(scene:"left",now:5))
+        XCTAssertFalse(queue.take(scene:"left",now:6))
+        XCTAssertTrue(queue.take(scene:"right",now:7))
+        XCTAssertTrue(queue.isEmpty)
+        queue.enqueue(scene:nil,now:8)
+        XCTAssertTrue(queue.take(scene:"right",now:9))
+        XCTAssertFalse(queue.take(scene:"left",now:9))
+    }
+
+    func testSubscriptionExpiryAndPrivacyClear() {
+        var queue = SubscriptionInbox()
+        queue.enqueue(scene:"one",now:10)
+        XCTAssertFalse(queue.take(scene:"one",now:131))
+        XCTAssertTrue(queue.isEmpty)
+        queue.enqueue(scene:nil,now:135)
+        queue = SubscriptionInbox()
+        XCTAssertFalse(queue.take(scene:"one",now:136))
+    }
+
+    func testHiddenNavigationIsBounded() {
+        var trail = DirectoryTrail()
+        for _ in 0..<20 {
+            trail.visit(.library)
+            trail.visit(.later)
+            trail.visit(.downloads)
+            XCTAssertEqual(trail.path,[.library,.later,.downloads])
+            XCTAssertEqual(trail.back(),.downloads)
+            XCTAssertEqual(trail.current,.later)
+        }
+        XCTAssertEqual(trail.back(),.later)
+        XCTAssertEqual(trail.current,.library)
+        XCTAssertEqual(trail.back(),.library)
+        XCTAssertNil(trail.current)
+    }
+
+    func testPrivateRelaunchAndEdit() throws {
+        var layout = RootLayout([.siteRank,.history,.later],start:.siteRank)
+        let data = try layout.encoded()
+        for _ in 0..<5 {
+            layout = RootLayout.read(data)
+            XCTAssertEqual(layout.initial(scene:"siteRank",legacy:1,privateMode:true),.home)
+            XCTAssertEqual(layout.roots,[.siteRank,.history,.later])
+            XCTAssertEqual(layout.start,.siteRank)
+        }
+        layout.replace(.history,with:.search)
+        XCTAssertEqual(layout.visible(privateMode:true),[.search,.home,.discover])
+        XCTAssertEqual(RootLayout.read(try layout.encoded()).roots,[.siteRank,.search,.later])
+    }
+
+    func testLockPromptIsSingleUseUntilAuthentication() {
+        var lock = LibraryLockState()
+        lock.load(enabled:true)
+        XCTAssertTrue(lock.takeAutomaticPrompt())
+        XCTAssertFalse(lock.takeAutomaticPrompt())
+        XCTAssertTrue(lock.locked)
+        lock.authenticated()
+        lock.leave(at:4)
+        lock.resume(at:8,grace:5)
+        XCTAssertFalse(lock.locked)
+        lock.leave(at:10)
+        lock.resume(at:15,grace:5)
+        XCTAssertTrue(lock.locked)
+    }
+}
