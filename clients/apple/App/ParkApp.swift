@@ -604,6 +604,7 @@ private enum LibraryDestination {
             routes = routes.filter { roots.contains($0.key) }
             anchors = anchors.filter { roots.contains($0.key) }
         }
+        .parkPanel(isPresented:editorPresentation(inDirectory:false)) { layoutEditor }
         .parkPanel(item:$panel,onDismiss:{
             if let id=directoryRoot { routes[id]=nil; anchors[id]=nil }
             directoryRoot=nil
@@ -869,6 +870,24 @@ private enum LibraryDestination {
         }
     }
 
+    private func editorPresentation(inDirectory:Bool) -> Binding<Bool> {
+        Binding(get:{ editingLayout && (panel == .directory) == inDirectory },set:{ value in
+            if (panel == .directory) == inDirectory { editingLayout=value }
+        })
+    }
+
+    private var layoutEditor:some View {
+        RootLayoutEditor(layout:layout,tr:access.tr,close:{ editingLayout=false })
+            .opacity(obscured ? 0 : 1).accessibilityHidden(obscured).allowsHitTesting(!obscured)
+    }
+
+    private var layoutButton: some View {
+        Button { editingLayout=true } label: {
+            Label(access.tr("底部导航"),systemImage:"rectangle.bottomthird.inset.filled")
+                .frame(minHeight:44)
+        }.accessibilityIdentifier("root-editor")
+    }
+
     @ViewBuilder private var directory: some View {
         VStack(spacing:0) {
             ParkSheetTitle(title:access.tr("全部功能"),closeLabel:access.tr("完成")) { panel=nil }
@@ -884,13 +903,14 @@ private enum LibraryDestination {
                         }
                     }
                     Section {
+                        layoutButton
                         Button { panel=nil; destination = .settings } label: {
                             Label(access.tr("应用设置"),systemImage:"gearshape")
                         }
                     }
                 }.parkList()
             }
-        }.parkSheet()
+        }.parkSheet().parkPanel(isPresented:editorPresentation(inDirectory:true)) { layoutEditor }
     }
 
     @ViewBuilder private func alternate(_ root:RootID, session:ProgressSession) -> some View {
@@ -942,6 +962,9 @@ private enum LibraryDestination {
                     ParkLink(title: access.tr("站点管理"), symbol: "slider.horizontal.3", tone: .teal) { destination = .manageSites }
                 }
                 Section(header:Text(access.tr("应用设置"))) {
+                    #if os(iOS)
+                    layoutButton
+                    #endif
                     HStack {
                         Text(access.tr("首页布局"))
                         Spacer()

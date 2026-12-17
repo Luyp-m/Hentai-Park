@@ -1207,3 +1207,89 @@ private struct LaterTrash:View {
         }
     }
 }
+
+@MainActor struct RootLayoutEditor:View {
+    let tr:(String)->String
+    let close:()->Void
+    @State private var draft:RootLayout
+    @State private var confirming=false
+    @State private var failed=false
+
+    init(layout:RootLayout,tr:@escaping (String)->String,close:@escaping ()->Void) {
+        self.tr=tr
+        self.close=close
+        _draft=State(initialValue:layout)
+    }
+
+    private var remaining:[RootID] {
+        RootID.allCases.filter { !draft.roots.contains($0) }
+    }
+
+    private func save() {
+        do {
+            try draft.save()
+            close()
+        } catch { failed=true }
+    }
+
+    var body:some View {
+        VStack(spacing:0) {
+            HStack {
+                Button(tr("取消"),action:close)
+                Spacer()
+                Text(tr("底部导航")).font(.headline)
+                Spacer()
+                Button(tr("完成"),action:save).disabled(!draft.valid)
+                    .accessibilityIdentifier("root-save")
+            }.padding()
+            List {
+                if failed {
+                    Text(tr("保存失败，请重试"))
+                    Button(tr("重试"),action:save)
+                }
+                Section {
+                    Picker(tr("默认启动页"),selection:$draft.start) {
+                        ForEach(draft.roots) { root in Text(tr(root.label.title)).tag(root) }
+                    }.pickerStyle(.menu)
+                }
+                Section(header:Text(tr("底部导航")+" · "+String(draft.roots.count)+"/5")) {
+                    ForEach(draft.roots) { root in
+                        HStack {
+                            Label(tr(root.label.title),systemImage:root.label.icon)
+                            Spacer()
+                            Menu {
+                                Menu(tr("替换")) {
+                                    ForEach(remaining) { other in
+                                        Button(tr(other.label.title)) { draft.replace(root,with:other) }
+                                    }
+                                }
+                                Button(tr("隐藏")) { draft.hide(root) }.disabled(draft.roots.count<=3)
+                            } label: {
+                                Image(systemName:"ellipsis.circle").frame(width:44,height:44)
+                            }.buttonStyle(.borderless).accessibilityLabel(tr(root.label.title)+" · "+tr("更多"))
+                        }
+                    }.onMove { draft.roots.move(fromOffsets:$0,toOffset:$1) }
+                }
+                if draft.roots.count < 5 {
+                    Section(header:Text(tr("全部功能"))) {
+                        ForEach(remaining) { root in
+                            Button { draft.add(root) } label: {
+                                Label(tr(root.label.title),systemImage:"plus.circle")
+                            }
+                        }
+                    }
+                }
+                Section {
+                    Button(tr("恢复默认"),role:.destructive) { confirming=true }
+                        .confirmationDialog(tr("恢复默认")+" · "+tr("底部导航"),isPresented:$confirming,titleVisibility:.visible) {
+                            Button(tr("恢复默认"),role:.destructive) { draft = .standard }
+                            Button(tr("取消"),role:.cancel) {}
+                        }
+                }
+            }
+            #if os(iOS)
+            .environment(\.editMode,.constant(.active))
+            #endif
+        }.parkSheet()
+    }
+}

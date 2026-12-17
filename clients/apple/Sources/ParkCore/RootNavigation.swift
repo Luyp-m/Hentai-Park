@@ -54,6 +54,29 @@ public struct RootLayout: Codable, Equatable, Sendable {
         return value
     }
 
+    public mutating func replace(_ old:RootID, with new:RootID) {
+        guard let index=roots.firstIndex(of:old), !roots.contains(new) else { return }
+        roots[index]=new
+        if start == old { start=new }
+    }
+
+    public mutating func hide(_ root:RootID) {
+        guard roots.count > 3, roots.contains(root) else { return }
+        roots.removeAll { $0 == root }
+        if start == root { start=roots[0] }
+    }
+
+    public mutating func add(_ root:RootID) {
+        guard roots.count < 5, !roots.contains(root) else { return }
+        roots.append(root)
+    }
+
+    public func save(in defaults:UserDefaults = .standard) throws {
+        let data=try encoded()
+        defaults.set(data,forKey:Self.key)
+        guard defaults.data(forKey:Self.key) == data else { throw CocoaError(.fileWriteUnknown) }
+    }
+
     public func encoded() throws -> Data {
         guard valid else { throw CocoaError(.coderInvalidValue) }
         return try JSONEncoder().encode(self)
