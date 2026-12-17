@@ -164,6 +164,7 @@ struct ResumeTile: View {
 }
 
 struct ParkPlaceholder: View {
+    let label: String
     var body: some View {
         VStack(spacing: 18) {
             ForEach(0..<3, id: \.self) { _ in
@@ -175,7 +176,7 @@ struct ParkPlaceholder: View {
                     }
                 }.foregroundColor(.secondary.opacity(0.14))
             }
-        }.padding().modifier(ParkSkeletonPulse()).accessibilityHidden(true)
+        }.padding().modifier(ParkSkeletonPulse()).accessibilityElement(children:.ignore).accessibilityLabel(Text(label))
     }
 }
 
@@ -405,7 +406,7 @@ struct ParkFilterStrip<Content: View>: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: metrics.gap) { content() }.frame(minHeight: metrics.row)
                 .font(.subheadline.weight(.medium))
-                .buttonStyle(.bordered)
+                .buttonStyle(.bordered).controlSize(.large)
                 .padding(.horizontal, ParkGap.page)
         }.fixedSize(horizontal: false, vertical: true)
     }
@@ -708,8 +709,21 @@ struct FollowButton: View {
 }
 
 // Use a common presentation boundary without overriding the page's chosen detents.
+struct ParkPanelVisible: PreferenceKey {
+    static var defaultValue: Bool { false }
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        let next = nextValue()
+        value = value || next
+    }
+}
+
 private struct ParkPanelBoundary: ViewModifier {
+    @Environment(\.privacyObscured) private var obscured
     func body(content: Content) -> some View {
+        panel(content).opacity(obscured ? 0 : 1)
+            .accessibilityHidden(obscured).allowsHitTesting(!obscured)
+    }
+    @ViewBuilder private func panel(_ content: Content) -> some View {
         #if os(iOS)
         if #available(iOS 16, *) {
             content.environment(\.parkStack, false)
@@ -726,10 +740,12 @@ extension View {
     func parkPanel<Page: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
                                @ViewBuilder content: @escaping () -> Page) -> some View {
         sheet(isPresented: isPresented, onDismiss: onDismiss) { content().modifier(ParkPanelBoundary()) }
+            .preference(key:ParkPanelVisible.self, value:isPresented.wrappedValue)
     }
     func parkPanel<Item: Identifiable, Page: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
                                @ViewBuilder content: @escaping (Item) -> Page) -> some View {
         sheet(item: item, onDismiss: onDismiss) { value in content(value).modifier(ParkPanelBoundary()) }
+            .preference(key:ParkPanelVisible.self, value:item.wrappedValue != nil)
     }
 
 
@@ -1216,7 +1232,7 @@ private struct LaterTrash:View {
     }
 
     private var remaining:[RootID] {
-        RootID.allCases.filter { !draft.roots.contains($0) }
+        RootID.supported.filter { !draft.roots.contains($0) }
     }
 
     private func save() {

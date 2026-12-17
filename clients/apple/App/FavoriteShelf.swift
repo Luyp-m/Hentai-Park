@@ -791,16 +791,6 @@ enum DownloadTileAction: Equatable {
                     HStack {
                         ParkLocalSearch(text: $options.term, prompt: tr("搜索"), tr: tr)
                             .accessibilityIdentifier("shelf-search")
-                        if !options.term.isEmpty {
-                            Button {
-                                options.term = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(tr("清空"))
-                        }
                     }
                 }
                 HStack(spacing: ParkGap.s) {

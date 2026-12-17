@@ -151,9 +151,29 @@ public struct ShortcutLayout: Codable, Sendable {
         return value
     }
 
+    // Build 96 requires columns in 2...5. Preserve its ability to read order and hidden items.
+    private enum CodingKeys: String, CodingKey { case columns, automatic, order, hidden }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        order = try fields.decode([String].self, forKey: .order)
+        hidden = try fields.decode(Set<String>.self, forKey: .hidden)
+        let legacy = try fields.decode(Int.self, forKey: .columns)
+        columns = try fields.decodeIfPresent(Bool.self, forKey:.automatic) == true ? 0 : legacy
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(order, forKey:.order)
+        try fields.encode(hidden, forKey:.hidden)
+        try fields.encode(columns == 0 ? 4 : columns, forKey:.columns)
+        if columns == 0 { try fields.encode(true, forKey:.automatic) }
+    }
+
     public func gridCount(items: Int, capacity: Int) -> Int {
         let limit = max(1, min(5, capacity, items))
         if columns > 0 { return min(columns, limit) }
+        if items == 9 && limit >= 3 { return 3 }
         let rows = max(1, (items + limit - 1) / limit)
         return max(1, (items + rows - 1) / rows)
     }
@@ -193,4 +213,34 @@ public struct DirectoryTrail: Sendable {
         path.append(root)
     }
     @discardableResult public mutating func back() -> RootID? { path.popLast() }
+}
+
+public enum ReaderVisit {
+    /// A passive return to another window's earlier position must not advance the write timestamp.
+    public static func shouldRecord(moved: Bool, first: Bool, restored: Bool,
+                                    explicit: Bool, sameChapter: Bool, privateMode: Bool) -> Bool {
+        !privateMode && (moved || first && !restored && (explicit || !sameChapter))
+    }
+}
+
+public extension RootID {
+    static var supported: [RootID] {
+        #if os(macOS)
+        return allCases.filter { $0 != .siteRank && $0 != .browser }
+        #else
+        return allCases
+        #endif
+    }
+}
+
+public extension RootLayout {
+    func supportedLayout(_ supported: [RootID]) -> Self {
+        var result = self
+        for id in roots where !supported.contains(id) {
+            if let replacement = supported.first(where: { !result.roots.contains($0) }) {
+                result.replace(id, with:replacement)
+            }
+        }
+        return result
+    }
 }

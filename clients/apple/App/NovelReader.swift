@@ -198,6 +198,7 @@ private enum NovelFailure {
 struct NovelReaderAnchor {
   let key: ChapterKey
   let offset: Int32
+  var restoring = false
 }
 
 enum NovelRatioAnchor {
@@ -227,6 +228,7 @@ private enum NovelNotePanel: String, Identifiable {
   var library: SourceLibrary? = nil
   var changeChapter: ((ChapterKey) -> Void)?
   @Binding var navigationAnchor: NovelReaderAnchor?
+  var retainPosition = false
   @State private var showingDirectory = false
   @State private var chapterFilter = ""
   @State private var descending = false
@@ -333,7 +335,7 @@ private enum NovelNotePanel: String, Identifiable {
       autoScroll=false
       pendingScroll=nil
       pending?.cancel()
-      if view != nil { navigationAnchor = NovelReaderAnchor(key:key,offset:sourcePosition) }
+      if retainPosition && view != nil && (navigationAnchor == nil || navigationAnchor?.key == key) { navigationAnchor = NovelReaderAnchor(key:key,offset:sourcePosition,restoring:true) }
       speech.stop()
     }
     .onAppear { display.set(holdingDisplay) }
@@ -745,7 +747,8 @@ private enum NovelNotePanel: String, Identifiable {
       let length = (body.text as NSString).length
       sourcePosition = Int32(clamping: min(length, max(0, Int(sourcePosition))))
       updated = saved?.pageUpdatedMs ?? 0
-      if !incognito && length > 0 {
+      let restoring = navigationAnchor?.key == key && navigationAnchor?.restoring == true
+      if !incognito && length > 0 && !restoring {
         let stamp = max(updated + 1, Int64(Date().timeIntervalSince1970 * 1000))
         let visit = PageTurn(key: key, historyChapterId: key.chapterId, chapterTitle: title,
           pageIndex: Int64(sourcePosition), pageCount: Int64(length) + 1, updatedMs: stamp)

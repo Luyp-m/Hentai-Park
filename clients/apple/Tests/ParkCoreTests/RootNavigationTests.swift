@@ -147,7 +147,13 @@ final class NavigationExperienceTests: XCTestCase {
             custom.columns = value
             custom.order.reverse()
             custom.hidden.insert(custom.order[0])
-            let saved = ShortcutLayout.read(try JSONEncoder().encode(custom))
+            let data = try JSONEncoder().encode(custom)
+            struct Build96: Decodable { let columns:Int; let order:[String]; let hidden:Set<String> }
+            let old = try JSONDecoder().decode(Build96.self,from:data)
+            XCTAssertTrue((2...5).contains(old.columns))
+            XCTAssertEqual(old.hidden,custom.hidden)
+            XCTAssertEqual(old.order,custom.order)
+            let saved = ShortcutLayout.read(data)
             XCTAssertEqual(saved.order,custom.order)
             XCTAssertEqual(saved.hidden,custom.hidden)
             XCTAssertEqual(saved.columns,value)
@@ -235,5 +241,28 @@ final class NavigationExperienceTests: XCTestCase {
         lock.leave(at:10)
         lock.resume(at:15,grace:5)
         XCTAssertTrue(lock.locked)
+    }
+}
+
+extension NavigationExperienceTests {
+    func testRestoringDoesNotWriteStaleHistory() {
+        for same in [true,false] {
+            XCTAssertFalse(ReaderVisit.shouldRecord(moved:false, first:true, restored:true, explicit:false, sameChapter:same, privateMode:false))
+            XCTAssertTrue(ReaderVisit.shouldRecord(moved:true, first:false, restored:true, explicit:false, sameChapter:same, privateMode:false))
+            XCTAssertTrue(ReaderVisit.shouldRecord(moved:false, first:true, restored:false, explicit:true, sameChapter:same, privateMode:false))
+            XCTAssertFalse(ReaderVisit.shouldRecord(moved:true, first:false, restored:false, explicit:true, sameChapter:same, privateMode:true))
+        }
+    }
+}
+
+extension NavigationExperienceTests {
+    func testUnsupportedRootsUseTemporaryPlatformFallback() {
+        let old = RootLayout([.browser,.siteRank,.me],start:.siteRank)
+        let supported = RootID.allCases.filter { $0 != .siteRank && $0 != .browser }
+        let desktop = old.supportedLayout(supported)
+        XCTAssertTrue(desktop.valid)
+        XCTAssertEqual(desktop.roots,[.home,.discover,.me])
+        XCTAssertEqual(desktop.start,.discover)
+        XCTAssertEqual(old.supportedLayout(RootID.allCases),old)
     }
 }

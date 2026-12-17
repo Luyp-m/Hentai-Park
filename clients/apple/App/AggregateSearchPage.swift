@@ -378,7 +378,7 @@ import SwiftUI
           }.font(.subheadline)
         }
       }
-      if group == nil && pendingSearch && visible.isEmpty { ParkPlaceholder().listRowBackground(Color.clear) }
+      if group == nil && pendingSearch && visible.isEmpty { ParkPlaceholder(label:tr("加载中…")).listRowBackground(Color.clear) }
       if group == nil && (pendingSearch || busy > 0) {
         HStack {
           ProgressView().controlSize(.small)
@@ -644,9 +644,9 @@ import SwiftUI
         }.padding(.horizontal, 12).frame(minHeight: 46)
           .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
         let visibleKeys = Set(filteredSites.map(\.key))
-        HStack {
-          Button(tr("全选")) { excluded.subtract(visibleKeys) }
-          Button(tr("取消全选")) { excluded.formUnion(visibleKeys) }
+        HStack(spacing: ParkGap.s) {
+          Button(tr("全选")) { excluded.subtract(visibleKeys) }.buttonStyle(ParkActionStyle(kind:.secondary))
+          Button(tr("取消全选")) { excluded.formUnion(visibleKeys) }.buttonStyle(ParkActionStyle(kind:.quiet))
           Spacer()
           Text(tr("已选 {count}").replacingOccurrences(of: "{count}", with: String(visibleKeys.subtracting(excluded).count)))
             .font(.caption).foregroundColor(.secondary)

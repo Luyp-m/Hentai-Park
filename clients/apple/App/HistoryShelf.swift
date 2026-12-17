@@ -403,6 +403,7 @@ enum HistoryVisible {
     @State private var source: String?
     @State private var sourceDomains = [String: String]()
     @State private var query = ""
+    @StateObject private var pull = ParkPull()
     @State private var loadedRevision: Int?
     @State private var grid = false
     @State private var loading = true
@@ -539,6 +540,8 @@ enum HistoryVisible {
         .onReceive(NotificationCenter.default.publisher(for: .parkHistoryChanged)) { _ in revision += 1 }
         .task(id: revision) {
             do {
+                let requested = revision
+                defer { pull.finish(requested) }
                 guard loadedRevision != revision else { return }
                 let rows = try await session.libraryWorks().filter { $0.historyMs != nil }
                 let savedPositions = try await session.historyPositionsByWork()
@@ -578,7 +581,11 @@ enum HistoryVisible {
                     ForEach(days[day] ?? [], id: \.libraryID) { work in row(work) }
                 }
             }
-        }.parkList().parkDismissKeyboard().refreshable { revision += 1 }
+        }.parkList().parkDismissKeyboard().refreshable {
+            guard revision == loadedRevision else { return }
+            revision += 1
+            await pull.wait(for:revision)
+        }.onDisappear { pull.finish() }
         .onChange(of:target?.libraryID) { id in
             if id == nil, let key=returnID, visible.contains(where:{ $0.libraryID == key }) {
                 proxy.scrollTo(key)

@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
   let back: () -> Void
   @State private var charts: [SiteChart]?
   @State private var active: SiteChart?
+  @State private var failedBoard: SiteChart?
   @State private var settings: ChartSettings?
   @State private var busy = false
   @State private var error: String?
@@ -26,6 +27,11 @@ import UniformTypeIdentifiers
         ParkEmpty(title:tr("暂无可用排行榜"),symbol:"chart.bar").frame(maxHeight:.infinity)
       }
       else if let charts, let active, let settings, let library = InstalledSources.library {
+        if let failedBoard {
+          Button { select(failedBoard) } label: {
+            Label(tr("保存失败，请重试"),systemImage:"arrow.clockwise")
+          }.buttonStyle(ParkActionStyle(kind:.secondary)).padding(.horizontal).disabled(busy)
+        }
         ParkFilterStrip {
           Group {
             choice(categoryName(active.category), charts.map(\.category), categoryName) { select(settings.board(in: charts, category: $0)) }
@@ -64,8 +70,8 @@ import UniformTypeIdentifiers
     busy = true
     Task {
       defer { busy = false }
-      do { settings = try await session.rememberChart(board); active = board }
-      catch { self.error = "保存失败，请重试" }
+      do { settings = try await session.rememberChart(board); active = board; failedBoard = nil }
+      catch { failedBoard = board }
     }
   }
   private func boardLabel(_ board: SiteChart) -> String { (board.site.name ?? board.site.key) + " · " + board.label }
@@ -340,6 +346,7 @@ import UniformTypeIdentifiers
   @State private var revision = 0
   @State private var saveData = true
   @State private var automatic = true
+  @StateObject private var pull = ParkPull()
   @State private var refreshing = false
   @State private var expanded=Set<String>()
   @State private var revealBlocked=false
@@ -429,8 +436,8 @@ import UniformTypeIdentifiers
         }
         if let error { Text(tr(error)); Button(tr("重试")) { revision += 1 } }
         else if loading {
-          if rows.isEmpty { ParkPlaceholder().listRowBackground(Color.clear) }
-          else if !refreshing { ParkLoading() }
+          if rows.isEmpty { ParkPlaceholder(label:tr("加载中…")).listRowBackground(Color.clear) }
+          else if pull.ticket == nil { ParkLoading() }
         }
         else if more {
           ParkNextPage(tr:tr,automatic:automatic && !resolvedOnly && !localOnly && !saveData && !rows.isEmpty && search == nil && info == nil && work == nil) {
@@ -443,10 +450,7 @@ import UniformTypeIdentifiers
       }.parkList().refreshable {
         guard !loading else { return }
         refreshing = true; loading = true; revision += 1
-        let requested = revision
-        while loading && revision == requested && !Task.isCancelled {
-          do { try await Task.sleep(nanoseconds: 100_000_000) } catch { break }
-        }
+        await pull.wait(for: revision)
       }
     } next: {
       if let resolved {
@@ -465,7 +469,7 @@ import UniformTypeIdentifiers
       }
     }.onChange(of:phase) { if $0 != .active { cancelCheck() } }
      .onChange(of:verifyPlayback) { if !$0 { playableOnly=false } }
-     .onDisappear { cancelCheck() }
+     .onDisappear { pull.finish(); cancelCheck() }
      .task(id:checking?.id) {
       guard let row = checking else { return }
       let aliases = incognito ? [] : QueryAlias.find(row.rankingKeyword,in:aliasData) + QueryAlias.find(row.title,in:aliasData)
@@ -487,6 +491,7 @@ import UniformTypeIdentifiers
       offline = Set(items.filter { $0.downloaded && !$0.invalidDownload && !$0.chapters.isEmpty && $0.pendingDeletion == nil }
         .flatMap { [resourceIdentity($0.title),resourceIdentity($0.workId)] }.filter { $0.count >= 4 })
     }.task(id: revision) { [revision] in
+      defer { pull.finish(revision) }
       guard self.revision == revision, deliveredRevision != revision else { return }
       loading = true; error = nil
       defer { if !Task.isCancelled { loading = false } }
@@ -1111,7 +1116,7 @@ struct VisitMeter: ViewModifier {
     @State private var sites = [String:InstalledSite]()
     @State private var selected: InstalledSite?
     private let metrics = ["综合排行","访问次数","浏览时长","收藏","下载","近期热门"]
-    private var query: String { "\(mode)-\(days)-\(kind)-\(category)-\(available)-\(revision)-\(hidden)-\(allowed)-\(disabled)-\(custom)" }
+    private var query: String { "\(mode)-\(days)-\(kind)-\(category)-\(available)-\(hidden)-\(allowed)-\(disabled)-\(custom)" }
 
     var body: some View {
         VStack {
@@ -1191,7 +1196,7 @@ struct VisitMeter: ViewModifier {
         .onChange(of:allowed) { visible in
             if !visible { details=nil; selected=nil; items=nil; previous=[:]; sites=[:]; legacy=false }
         }
-        .task(id:query) { await load() }
+        .task(id:[query,String(revision)]) { await load() }
     }
 
     private func row(_ item: SiteMetric) -> some View {

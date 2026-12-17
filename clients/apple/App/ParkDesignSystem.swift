@@ -66,6 +66,27 @@ struct ParkListMetrics: ViewModifier {
     }
 }
 
+/// Keep the native spinner attached to the view-owned request, including early exit.
+@MainActor final class ParkPull: ObservableObject {
+    @Published private(set) var ticket: Int?
+    private var completion: AsyncStream<Void>.Continuation?
+
+    func wait(for id: Int) async {
+        finish()
+        ticket = id
+        let events = AsyncStream<Void> { self.completion = $0 }
+        defer { finish(id) }
+        for await _ in events { break }
+    }
+
+    func finish(_ id: Int? = nil) {
+        guard let ticket, id == nil || id == ticket else { return }
+        self.ticket = nil
+        completion?.finish()
+        completion = nil
+    }
+}
+
 struct ParkLoading: View {
     var fullPage = false
     var body: some View {
@@ -81,16 +102,18 @@ struct ParkActionStyle: ButtonStyle {
     let kind: Kind
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var appearance
     var metrics = ParkMetrics()
     func makeBody(configuration: Configuration) -> some View {
         let tint: Color = kind == .destructive ? .red : .accentColor
         let primary = kind == .primary
         return configuration.label
             .font(.subheadline.weight(.semibold))
-            .foregroundColor(primary ? .white : (kind == .quiet ? .secondary : tint))
+            .foregroundColor(primary ? (appearance == .dark ? .black : .white) :
+                                (kind == .destructive ? .red : .primary))
             .padding(.horizontal, metrics.inset)
             .frame(minWidth: 44, minHeight: metrics.row)
-            .background(primary ? tint : tint.opacity(kind == .quiet ? 0 : 0.11),
+            .background(primary ? Color.primary : tint.opacity(kind == .quiet ? 0 : 0.11),
                         in: RoundedRectangle(cornerRadius: ParkRadii.small))
             .overlay(RoundedRectangle(cornerRadius: ParkRadii.small)
                 .stroke(tint.opacity(contrast == .increased ? 0.75 : 0)))

@@ -150,6 +150,7 @@ enum InstalledSources {
   @AppStorage("park.favoriteSites") private var pinnedData = Data()
   private var pinned: Set<String> { (try? JSONDecoder().decode(Set<String>.self, from: pinnedData)) ?? [] }
   @FocusState private var siteFocus: Bool
+  @StateObject private var directoryPull = ParkPull()
   @State private var loadedRevision: Int?
   @State private var managing = false
   @State private var inspecting: InstalledSite?
@@ -245,7 +246,11 @@ enum InstalledSources {
             #if os(iOS)
             if !browserHosts.isEmpty { browserRows }
             #endif
-          }.parkList().parkDismissKeyboard().refreshable { retry += 1 }
+          }.parkList().parkDismissKeyboard().refreshable {
+            guard loadedRevision == retry else { return }
+            retry += 1
+            await directoryPull.wait(for: retry)
+          }.onDisappear { directoryPull.finish() }
           .onChange(of:chosen?.key) { key in
             if key == nil, let anchor = returnKey, matches.contains(where:{ $0.key == anchor }) {
               proxy.scrollTo(anchor)
@@ -254,13 +259,15 @@ enum InstalledSources {
           }.onChange(of:incognito) { _ in returnKey=nil; siteQuery=""; chosen=nil }
           }
         } else {
-          if !failed { ParkPlaceholder() }
+          if !failed { ParkPlaceholder(label:tr("加载中…")) }
         }
       }.parkPanel(item:$inspecting) { site in
         SiteCapabilities(session:session,site:site,locale:locale,tr:tr)
       }.onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { _ in
         retry += 1
       }.task(id: retry) {
+        let ticket = retry
+        defer { directoryPull.finish(ticket) }
         guard loadedRevision != retry else { return }
         failed = false
         do {
@@ -270,7 +277,7 @@ enum InstalledSources {
           try Task.checkCancellation()
           sites = snapshot
           hidden = excluded
-          loadedRevision = retry
+          loadedRevision = ticket
         } catch { if !Task.isCancelled { failed = true } }
       }
       #if os(iOS)
@@ -1018,6 +1025,7 @@ enum SourceResultsMerge {
   @Environment(\.blurCovers) private var privateCovers
   @State private var position = Position()
   @State private var scrollRequest: String?
+  @StateObject private var pull = ParkPull()
   @State private var refreshing = false
   @State private var automatic = false
   @State private var saveData = true
@@ -1064,8 +1072,8 @@ enum SourceResultsMerge {
             if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true } }
             Button(tr("重试")) { attempt += 1 }
           } else if loading {
-            if works.isEmpty { ParkPlaceholder().listRowBackground(Color.clear) }
-            else if !refreshing { ParkLoading() }
+            if works.isEmpty { ParkPlaceholder(label:tr("加载中…")).listRowBackground(Color.clear) }
+            else if pull.ticket == nil { ParkLoading() }
           } else if next {
             ParkNextPage(tr:tr,automatic:automatic && !paused && !saveData && selected == nil && randomTarget == nil) {
               guard !loading, next, problem == nil else { return }
@@ -1082,7 +1090,8 @@ enum SourceResultsMerge {
           refreshing = true
           loading = true
           attempt += 1
-        }
+          await pull.wait(for: attempt)
+        }.onDisappear { pull.finish() }
         .task(id: scrollRequest) {
           guard let id = scrollRequest else { return }
           await Task.yield()
@@ -1434,6 +1443,7 @@ enum SourceResultsMerge {
     }
     .onChange(of:scope){_ in voiceForm="all";voiceLanguage="all"}
     .task(id: attempt) { [attempt] in
+      defer { pull.finish(attempt) }
       if delivered == attempt { return }
       loading = true
       problem = nil
@@ -2171,26 +2181,6 @@ private enum DetailDestination: Hashable, Identifiable {
                     HistorySiteInteractions(work: work, session: session, library: library, tr: tr)
                   }
               }
-              Button(tr(work.favorite ? "取消应用内收藏" : "应用内收藏")) {
-                changeFavorite(to: !work.favorite, checkSimilar: true)
-              }.disabled(saving || favoriteReadFailed)
-              .task(id: favoriteRevision) {
-                guard favoriteRevision > 0 else { return }
-                do {
-                  let saved = try await session.isFavorite(source: work.source, work: work.workId)
-                  try Task.checkCancellation()
-                  self.work?.favorite = saved
-                  favoriteReadFailed = false
-                } catch { if !Task.isCancelled { favoriteReadFailed = true } }
-              }
-              if favoriteReadFailed { Button(tr("重试")) { favoriteRevision += 1 } }
-              if saveFailed { Text(tr("保存失败，请重试")) }
-                if !work.chapters.isEmpty && (work.media == "comic" || work.media == "novel" || work.media == "video" && site.nativeVideo) {
-                  Button(tr("下载")) { downloadSheet = true }
-                    .sheet(isPresented: $downloadSheet) {
-                      SiteDownload(session: session, library: library, detail: detail, work: work, tr: tr)
-                    }
-                }
               if work.media == "voice" {
                 Button(tr(detail.voiceRoot?.type == "directory" ? "打开目录" : "播放")) {
                   browsingVoice = true
@@ -2295,7 +2285,7 @@ private enum DetailDestination: Hashable, Identifiable {
                        actionTitle:tr("重试"),action:{ attempt += 1 })
         if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true } }
       } else {
-        ParkPlaceholder().frame(maxHeight: .infinity, alignment: .top)
+        ParkPlaceholder(label:tr("加载中…")).frame(maxHeight: .infinity, alignment: .top)
       }
     }.parkPanel(item: $destination) { target in
       switch target {
@@ -2927,6 +2917,7 @@ private struct AuthorPlayRequest: Identifiable {
   @State private var attempt = 0
   @State private var delivered: Int?
   @State private var loading = false
+  @StateObject private var pull = ParkPull()
   @State private var refreshing = false
   @State private var problem: String?
   @StateObject private var prompt = SitePrompt()

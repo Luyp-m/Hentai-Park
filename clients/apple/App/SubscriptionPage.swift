@@ -8,6 +8,14 @@ import SwiftUI
   let tr: (String) -> String
   let back: () -> Void
   var fromSettings = false
+  var notice: SubscriptionInbox? = nil
+  var consumeNotice: (() -> Bool)? = nil
+  private var availableNotice: SubscriptionInbox? {
+    guard let notice, !notice.isEmpty, !incognito, !fromSettings,
+          destination == nil, content == nil, !joined, editor == nil,
+          removing == nil, deletingEvent == nil, !clearingEvents, operation == nil else { return nil }
+    return notice
+  }
   @State private var showingRecords = false
   private var showsTargets: Bool { !fromSettings || !showingRecords }
   private var showsEvents: Bool { !fromSettings || showingRecords }
@@ -183,6 +191,11 @@ import SwiftUI
           destination = nil; retry += 1
         }.id(opened.event.key)
       }
+    }.task(id: availableNotice) { [availableNotice] in
+      guard let availableNotice else { return }
+      do { try await Task.sleep(nanoseconds:400_000_000) } catch { return }
+      guard !Task.isCancelled, availableNotice == self.availableNotice, consumeNotice?() == true else { return }
+      run(page:[]) {}
     }.task(id: retry) {
       do {
         let settings = try await session.privacySettings()

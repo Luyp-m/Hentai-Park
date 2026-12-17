@@ -517,18 +517,24 @@ private enum LibraryDestination {
     @State private var panel: NavigationPanel?
     @State private var trail = DirectoryTrail()
     private var directoryRoot: RootID? { trail.current }
-    @State private var suspendedMedia = Set<RootID>()
+    @State private var suspendedMedia = [RootID:ChapterKey]()
     @State private var pagePositions = [RootID: NovelReaderAnchor]()
     @State private var editingLayout = false
     @State private var deferPersonal = false
     private var restricted: Bool { access.privacy?.incognito != false }
-    private var layout: RootLayout { RootLayout.read(savedLayout) }
+    private var layout: RootLayout { RootLayout.read(savedLayout).supportedLayout(RootID.supported) }
     private var roots: [RootID] { layout.visible(privateMode:restricted) }
     private var group: RootID { layout.initial(scene:sceneRoot,legacy:legacy,privateMode:restricted) }
     private var activeRoot: RootID { directoryRoot ?? group }
     private var destination: LibraryDestination? {
         get { routes[activeRoot] }
-        nonmutating set { routes[activeRoot] = newValue }
+        nonmutating set {
+            let owner = activeRoot
+            suspendedMedia[owner] = nil
+            anchors[owner] = nil
+            pagePositions[owner] = nil
+            routes[owner] = newValue
+        }
     }
     private func binding(_ root: RootID) -> Binding<LibraryDestination?> {
         Binding(get:{ routes[root] },set:{ routes[root] = $0 })
@@ -554,7 +560,10 @@ private enum LibraryDestination {
     @Environment(\.windowSceneIdentifier) private var sceneIdentifier
     @Environment(\.privacyObscured) private var obscured
 
+    @State private var panelVisible = false
     private struct NoticeTrigger: Equatable {
+        let root: RootID
+        let subscription: Bool
         let inbox: SubscriptionInbox
         let scene: String?
         let ready: Bool
@@ -567,18 +576,19 @@ private enum LibraryDestination {
         let permitted = RootLayout.permitsNotice(adult:access.privacy?.adultConfirmed == true,
             onboarded:access.privacy?.onboarded == true, locked:access.locked,
             obscured:obscured, privateMode:restricted)
-        return NoticeTrigger(inbox:notices.pending, scene:sceneIdentifier,
-                             ready:phase == .active && clear && permitted, restricted:restricted)
+        let subscription: Bool
+        if case .subscriptions? = routes[group] { subscription = true } else { subscription = false }
+        return NoticeTrigger(root:group, subscription:subscription, inbox:notices.pending, scene:sceneIdentifier,
+                             ready:phase == .active && clear && !panelVisible && permitted, restricted:restricted)
     }
 
     private func openNotification(_ trigger: NoticeTrigger) async {
         guard !trigger.inbox.isEmpty else { return }
         if trigger.restricted { notices.discard(); return }
-        guard trigger.ready, let scene = trigger.scene else { return }
+        guard trigger.ready, !trigger.subscription, let scene = trigger.scene else { return }
         // Allow the previous sheet to finish dismissing. A gate change cancels this task.
         do { try await Task.sleep(nanoseconds:400_000_000) } catch { return }
         guard !Task.isCancelled, trigger == noticeTrigger, notices.take(scene:scene) else { return }
-        if case .subscriptions? = routes[group] { return }
         if layout.noticeTarget(libraryBusy:routes[.library] != nil) == .library {
             choose(.library)
             routes[.library] = .subscriptions
@@ -636,7 +646,7 @@ private enum LibraryDestination {
             routes = routes.filter { retained.contains($0.key) }
             anchors = anchors.filter { retained.contains($0.key) }
             pagePositions = pagePositions.filter { retained.contains($0.key) }
-            suspendedMedia.formIntersection(retained)
+            suspendedMedia = suspendedMedia.filter { retained.contains($0.key) }
         }
         .parkPanel(isPresented:editorPresentation(inDirectory:false)) { layoutEditor }
         .parkPanel(item:$panel,onDismiss:{
@@ -699,6 +709,7 @@ private enum LibraryDestination {
         .onReceive(NotificationCenter.default.publisher(for: .parkHistoryChanged)) { _ in retry += 1 }
         .onDisappear { pendingDownloadRefresh?.cancel(); pendingDownloadRefresh = nil; previews.reset(); model.close() }
         #if os(iOS)
+        .onPreferenceChange(ParkPanelVisible.self) { panelVisible = $0 }
         .task(id:noticeTrigger) { [noticeTrigger] in await openNotification(noticeTrigger) }
         #endif
         .task(id: phase) {
@@ -750,7 +761,7 @@ private enum LibraryDestination {
                         section(group)
                     }.frame(minWidth: 420, maxWidth: min(520, geometry.size.width * 0.44))
                     Divider()
-                    detail(showBack: true).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    detail(showBack: true,root:group).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else { compact }
         }
@@ -760,7 +771,7 @@ private enum LibraryDestination {
         routes[root] = nil
         anchors[root] = nil
         pagePositions[root] = nil
-        suspendedMedia.remove(root)
+        suspendedMedia[root] = nil
     }
 
     private func visit(_ root:RootID) {
@@ -782,7 +793,11 @@ private enum LibraryDestination {
             shelf.finishSelection()
             downloadSelection.finish()
             // Keep only route identity and reader anchors while the media view is unmounted.
-            if case .chapter? = routes[group] { suspendedMedia.insert(group) }
+            if case .chapter(let key)? = routes[group],
+               model.works?.contains(where:{ $0.source == key.source && $0.workId == key.workId &&
+                   ($0.media == "video" || $0.media == "voice") }) == true {
+                suspendedMedia[group] = key
+            }
         }
         sceneRoot = root.rawValue
     }
@@ -1045,7 +1060,7 @@ private enum LibraryDestination {
                 }
                 #endif
             }.parkList()
-        } else if model.failed {
+        } else if model.failed && model.works == nil {
             heading(index).padding(.horizontal)
             ParkEmptyState(icon:"exclamationmark.triangle",title:access.tr("加载失败"),actionTitle:access.tr("重试"),action:{ retry += 1 })
         } else if !RootLayout.standard.roots.contains(index), let session=model.session {
@@ -1064,6 +1079,11 @@ private enum LibraryDestination {
                         if directoryRoot == nil { moreButton }
                     }.parkHideSeparator()
                 } else { heading(index) }
+                if model.failed {
+                    Button { retry += 1 } label: {
+                        Label(access.tr("加载失败")+" · "+access.tr("重试"),systemImage:"arrow.clockwise")
+                    }.buttonStyle(ParkActionStyle(kind:.secondary))
+                }
                 if index == .discover {
                     ParkLink(title:access.tr("搜索"),symbol:"magnifyingglass",tone:.blue) { destination = .search }
                     ParkLink(title:access.tr("全部站点"),symbol:"globe",tone:.teal) { destination = .sites }
@@ -1159,7 +1179,7 @@ private enum LibraryDestination {
                                       showEmpty:filtered.isEmpty && damaged.isEmpty,tr:access.tr)
                     } else if filtered.isEmpty && damaged.isEmpty {
                         if index == .library {
-                            ParkEmpty(title:access.tr(rows.contains(where: \.favorite) ? "没有匹配的记录" : "还没有收藏"),symbol:"books.vertical")
+                            ParkEmpty(title:access.tr(!shelf.term.isEmpty || rows.contains(where: \.favorite) ? "没有匹配的记录" : "还没有收藏"),symbol:"books.vertical")
                         } else if index == .home {
                             Text(access.tr("没有继续阅读的作品")).font(.subheadline).foregroundColor(.secondary)
                         } else { ParkEmpty(title:access.tr("没有下载任务"),symbol:"arrow.down.circle") }
@@ -1274,7 +1294,7 @@ private enum LibraryDestination {
             }.parkList().parkDismissKeyboard().modifier(HomeRefresh(enabled: index == .home || index == .discover, refresh: { homeRefresh += 1 }))
         } else {
             heading(index).padding(.horizontal)
-            ParkPlaceholder().frame(maxWidth: .infinity, maxHeight: .infinity)
+            ParkPlaceholder(label:access.tr("加载中…")).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -1296,7 +1316,17 @@ private enum LibraryDestination {
             FavoriteUpdatesPage(session: session, locale: access.locale, incognito: access.privacy?.incognito == true,
                                 tr: access.tr, back: back, category: scope).id(scope)
         } else if case .subscriptions? = route.wrappedValue, let session = model.session {
-            SubscriptionPage(session: session, locale: access.locale, incognito: access.privacy?.incognito == true, tr: access.tr, back: back)
+            #if os(iOS)
+            let trigger = noticeTrigger
+            SubscriptionPage(session:session, locale:access.locale, incognito:restricted, tr:access.tr, back:back,
+                notice:trigger.ready && trigger.root == owner && trigger.subscription ? trigger.inbox : nil,
+                consumeNotice:{
+                    guard let scene = trigger.scene, trigger == noticeTrigger else { return false }
+                    return notices.take(scene:scene)
+                })
+            #else
+            SubscriptionPage(session:session, locale:access.locale, incognito:restricted, tr:access.tr, back:back)
+            #endif
         } else if case .rankings? = route.wrappedValue, let session = model.session {
             ChartPage(session: session, locale: access.locale, incognito: access.privacy?.incognito == true, tr: access.tr, back: back)
         } else if case .domainSearch(let domain)? = route.wrappedValue, let session = model.session {
@@ -1342,10 +1372,10 @@ private enum LibraryDestination {
             let online = offline ? nil : InstalledSources.library
             if !history && owner != activeRoot {
                 Color.clear
-            } else if !history && suspendedMedia.contains(owner) && (work.media == "voice" || work.media == "video") {
+            } else if !history && suspendedMedia[owner] == key && (work.media == "voice" || work.media == "video") {
                 VStack(spacing: ParkGap.l) {
                     Text(work.title).font(.headline).multilineTextAlignment(.center)
-                    Button(access.tr("继续")) { suspendedMedia.remove(owner) }
+                    Button(access.tr("继续")) { suspendedMedia[owner] = nil }
                         .buttonStyle(ParkActionStyle(kind:.primary))
                     Button(access.tr("返回"),action:back).buttonStyle(ParkActionStyle(kind:.quiet))
                 }.padding()
@@ -1357,7 +1387,7 @@ private enum LibraryDestination {
             } else if work.media == "novel" {
                 NovelReader(session: session, key: key, work: work, incognito: access.privacy?.incognito == true,
                              locale: access.locale, showBack: showBack, tr: access.tr, back: back, library:online,
-                             changeChapter: { route.wrappedValue = .chapter($0) }, navigationAnchor: anchor).id(key)
+                             changeChapter: { route.wrappedValue = .chapter($0) }, navigationAnchor: anchor, retainPosition: !history).id(key)
             } else if work.media == "voice", let online {
                 StoredVoiceReader(session: session, library: online, key: key,
                     title: work.chapters.first { $0.id == key.chapterId }?.title ?? work.title, workTitle:work.title,
@@ -1369,11 +1399,14 @@ private enum LibraryDestination {
                              immersive: showBack, episodes: work.chapters, selectEpisode: { route.wrappedValue = .chapter($0) }).id(key)
             } else {
                 PageReader(incognito:access.privacy?.incognito==true,tr:access.tr,session:session,key:key,work:work,showBack:showBack,back:back,library:online,
-                    initialPage: !history && pagePositions[owner]?.key == key ? pagePositions[owner].map { Int($0.offset) } : nil,
-                    changeChapter: { route.wrappedValue = .chapter($0) },
+                    restoredPage: !history && pagePositions[owner]?.key == key ? pagePositions[owner].map { Int($0.offset) } : nil,
+                    changeChapter: { next in
+                        pagePositions[owner] = nil
+                        route.wrappedValue = .chapter(next)
+                    },
                     rememberPage: { index in
                         if !history, case .chapter(let current)? = routes[owner], current == key {
-                            pagePositions[owner] = NovelReaderAnchor(key:key,offset:index)
+                            pagePositions[owner] = NovelReaderAnchor(key:key,offset:index,restoring:true)
                         }
                     }).id(key)
             }
@@ -1396,7 +1429,7 @@ private enum LibraryDestination {
 
     private func pop(_ root:RootID) {
         guard let current=routes.removeValue(forKey:root) else { return }
-        anchors[root]=nil; pagePositions[root]=nil; suspendedMedia.remove(root)
+        anchors[root]=nil; pagePositions[root]=nil; suspendedMedia[root] = nil
         switch current {
         case .settings, .categories, .manageSites, .chapter, .work, .tavernHistory, .updates, .recordings, .localTavern:
             retry += 1
@@ -1516,6 +1549,7 @@ private extension UIWindow {
     let back: () -> Void
     var library:SourceLibrary? = nil
     var initialPage: Int? = nil
+    var restoredPage: Int? = nil
     var changeChapter: ((ChapterKey) -> Void)?
     var rememberPage: ((Int32) -> Void)? = nil
     @State private var images: ChapterImages?
@@ -1954,6 +1988,7 @@ private extension UIWindow {
             guard total > 0 else { throw CocoaError(.fileReadCorruptFile) }
             let index: Int32
             if let requested { index = requested }
+            else if let restoredPage, count == 0 { index = Int32(clamping: min(max(restoredPage, 0), Int(total - 1))) }
             else if let initialPage, count == 0 { index = Int32(clamping: min(max(initialPage, 0), Int(total - 1))) }
             else {
                 let previous = try await session.read(key)
@@ -1963,7 +1998,8 @@ private extension UIWindow {
             let asset = try await session.pageImage(chapter, index: index, crop: appearance?.crop == true)
             let pixels = try await decodedPage(asset,maxSize:4096)
             try Task.checkCancellation()
-            if (requested != nil || count == 0 && (initialPage != nil || work.historyChapter != key.chapterId)) && !incognito {
+            if ReaderVisit.shouldRecord(moved:requested != nil, first:count == 0, restored:restoredPage != nil,
+                                        explicit:initialPage != nil, sameChapter:work.historyChapter == key.chapterId, privateMode:incognito) {
                 let turn = PageTurn(key: key, historyChapterId: key.chapterId,
                     chapterTitle: work.chapters.first(where: { $0.id == key.chapterId })?.title,
                     pageIndex: Int64(index), pageCount: Int64(total), updatedMs: Int64(Date().timeIntervalSince1970 * 1000))
