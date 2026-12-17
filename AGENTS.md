@@ -5,6 +5,9 @@
 - 工程结构、数据迁移、备份契约、检查命令及发布格式见[开发说明](docs/DEVELOPMENT.md)。Web 和 Windows 分别有[Web 工程说明](docs/web/DEVELOPMENT.md)与[Windows 工程说明](docs/windows/DEVELOPMENT.md)。
 - 修改界面时，先读[公共设计准则](docs/DESIGN.md)及对应平台的 [Android](docs/design/ANDROID.md)、[iOS](docs/design/IOS.md)、[Web](docs/design/WEB.md) 或 [Windows](docs/design/WINDOWS.md) 准则。
 - 插件字段、方法和权限见[插件协议](docs/SOURCE_API.md)。新增或大改插件使用[新增站点技能](.agents/skills/add-source/SKILL.md)，实测使用[验证技能](.agents/skills/verify-source/SKILL.md)，发布前使用[发布检查技能](.agents/skills/release-check/SKILL.md)。
+- 仅在用户显式调用 `$handoff` 时使用[交接技能](.agents/skills/handoff/SKILL.md)。接续前重新核实工程状态、任务依据和当前授权。
+- 排查复杂故障、间歇性异常或性能回归时使用[故障排查技能](.agents/skills/diagnosing-bugs/SKILL.md)。普通问答不启动排查流程。
+- 专项代码审查、复杂功能交付或重要合并前复核使用[代码审查技能](.agents/skills/code-review/SKILL.md)，按风险分级，默认只读。已分工的子审直接核查指定维度，禁止再次调用或派发。
 
 ## 修改边界
 

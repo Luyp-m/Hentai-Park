@@ -1,0 +1,5 @@
+interface:
+  display_name: "三维代码审查"
+  short_description: "按风险独立核查工程质量、需求符合性以及回归与数据兼容性"
+policy:
+  allow_implicit_invocation: true
