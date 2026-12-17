@@ -30,11 +30,7 @@ extension View {
     }
 
     @ViewBuilder func parkList() -> some View {
-        #if os(iOS)
-        listStyle(.insetGrouped)
-        #else
-        self
-        #endif
+        modifier(ParkListMetrics())
     }
 
     func parkHeading() -> some View {
@@ -59,6 +55,7 @@ struct ParkBack: View {
 }
 
 struct ParkLink: View {
+    private var metrics = ParkMetrics()
     @ScaledMetric(relativeTo:.body) private var iconEdge:CGFloat = 32
     let title: String
     let symbol: String
@@ -66,9 +63,9 @@ struct ParkLink: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
+            HStack(spacing: metrics.inset) {
                 Image(systemName: symbol).font(.body.weight(.semibold)).foregroundColor(.white)
-                    .frame(width: iconEdge, height: iconEdge).background(tone.gradientFallback, in: RoundedRectangle(cornerRadius: 9))
+                    .frame(width: iconEdge, height: iconEdge).background(tone, in: RoundedRectangle(cornerRadius: ParkRadii.small))
                     .accessibilityHidden(true)
                 Text(title).foregroundColor(.primary).fixedSize(horizontal:false,vertical:true)
                 Spacer(minLength:4)
@@ -78,23 +75,6 @@ struct ParkLink: View {
     }
 }
 
-private extension Color {
-    var gradientFallback: LinearGradient {
-        LinearGradient(colors: [self.opacity(0.78), self], startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
-}
-
-struct ShortcutLayout: Codable {
-    static let keys = ["浏览历史","作品排行","网站排行","全部站点","订阅"]
-    var order = keys
-    var hidden = Set<String>()
-    var columns = 4
-    static func read(_ data:Data) -> Self {
-        guard let value=try? JSONDecoder().decode(Self.self,from:data),
-              value.order.sorted()==keys.sorted(), (2...5).contains(value.columns) else { return Self() }
-        return value
-    }
-}
 struct DiscoveryActions: View {
     @AppStorage("park.shortcuts.v1") private var shortcutData=Data()
     let tr: (String) -> String
@@ -180,7 +160,7 @@ struct ParkPlaceholder: View {
                     }
                 }.foregroundColor(.secondary.opacity(0.14))
             }
-        }.padding().accessibilityHidden(true).overlay(ProgressView())
+        }.padding().modifier(ParkSkeletonPulse()).accessibilityHidden(true)
     }
 }
 
@@ -404,13 +384,14 @@ struct ParkSearchField: View {
 }
 
 struct ParkFilterStrip<Content: View>: View {
+    private var metrics = ParkMetrics()
     @ViewBuilder let content: () -> Content
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 9) { content() }
+            HStack(spacing: metrics.gap) { content() }.frame(minHeight: metrics.row)
                 .font(.subheadline.weight(.medium))
-                .buttonStyle(.bordered).parkCapsuleBorder()
-                .padding(.horizontal, 16)
+                .buttonStyle(.bordered)
+                .padding(.horizontal, ParkGap.page)
         }.fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -537,7 +518,7 @@ struct ParkSheetTitle: View {
                     .frame(width: 32, height: 32).background(Color.secondary.opacity(0.12), in: Circle())
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel(Text(closeLabel)).keyboardShortcut(.cancelAction)
-        }
+        }.padding(.vertical, ParkGap.xs)
     }
 }
 

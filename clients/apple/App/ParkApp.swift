@@ -3160,6 +3160,7 @@ private struct AppleSettingsForm<Content: View>: View {
         let word = settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return word.isEmpty || labels.contains { access.tr($0).localizedCaseInsensitiveContains(word) }
     }
+    @AppStorage(ParkDensity.key) private var density = ParkDensity.standard.rawValue
     @State private var editProxy = false
     @State private var dictionaries = false
     @State private var searchTranslationSettings=false
@@ -3191,8 +3192,13 @@ private struct AppleSettingsForm<Content: View>: View {
                 }
             }
             ParkLocalSearch(text: $settingsQuery, prompt: access.tr("搜索"), tr: access.tr)
-            if matches("外观", "主题", "强调色", "屏幕刷新率") {
+            if matches("外观", "主题", "强调色", "屏幕刷新率", "信息密度") {
             Section(header: Text(access.tr("外观"))) {
+                Picker(access.tr("信息密度"), selection: $density) {
+                    ForEach(ParkDensity.allCases, id: \.rawValue) { item in
+                        Text(access.tr(item.label)).tag(item.rawValue)
+                    }
+                }.pickerStyle(.menu)
                 Picker(access.tr("主题"), selection: Binding(get: { access.privacy?.themeMode ?? 0 }, set: { mode in
                     Task { await access.updatePreference("themeMode", json: String(mode)) }
                 })) {
@@ -3829,7 +3835,10 @@ private struct HomeBlocks:View {
                     }
                     }
                     Section(header:Text(tr("快捷入口"))) {
-                        Stepper(tr("每行数量")+" · "+String(shortcuts.columns),value:$shortcuts.columns,in:2...5)
+                        Picker(tr("每行数量"), selection: $shortcuts.columns) {
+                            Text(tr("自动")).tag(0)
+                            ForEach(2...5, id: \.self) { count in Text(String(count)).tag(count) }
+                        }.pickerStyle(.menu)
                         ForEach(shortcuts.order,id:\.self) { key in
                             if !privateMode || key != "网站排行" {
                                 Toggle(tr(key),isOn:Binding(get:{ !shortcuts.hidden.contains(key) },set:{ show in

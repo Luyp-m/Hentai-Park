@@ -115,3 +115,46 @@ public struct RootLayout: Codable, Equatable, Sendable {
         adult && onboarded && !locked && !obscured && !privateMode
     }
 }
+
+public enum ParkDensity: String, CaseIterable, Sendable {
+    case roomy, standard, compact
+    public static let key = "park.appearance.density.v1"
+    public var label: String {
+        switch self {
+        case .roomy: return "宽松"
+        case .standard: return "标准"
+        case .compact: return "紧凑"
+        }
+    }
+
+    public func adjustment(accessibility: Bool) -> Int {
+        switch self {
+        case .roomy: return 4
+        case .standard: return 0
+        case .compact: return accessibility ? 0 : -2
+        }
+    }
+}
+
+public struct ShortcutLayout: Codable, Sendable {
+    public static let keys = ["浏览历史","作品排行","网站排行","全部站点","订阅"]
+    public var order = keys
+    public var hidden = Set<String>()
+    // Zero is automatic. Existing saves always have an explicit value of 2...5.
+    public var columns = 0
+    public init() {}
+
+    public static func read(_ data: Data) -> Self {
+        guard let value = try? JSONDecoder().decode(Self.self, from: data),
+              value.order.sorted() == keys.sorted(),
+              value.columns == 0 || (2...5).contains(value.columns) else { return Self() }
+        return value
+    }
+
+    public func gridCount(items: Int, capacity: Int) -> Int {
+        let limit = max(1, min(5, capacity, items))
+        if columns > 0 { return min(columns, limit) }
+        let rows = max(1, (items + limit - 1) / limit)
+        return max(1, (items + rows - 1) / rows)
+    }
+}

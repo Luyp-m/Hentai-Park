@@ -38,6 +38,67 @@ enum ParkGap {
     static let page: CGFloat = 16
 }
 
+struct ParkMetrics: DynamicProperty {
+    @AppStorage(ParkDensity.key) private var preference = ParkDensity.standard.rawValue
+    @Environment(\.dynamicTypeSize) private var type
+    private var delta: CGFloat {
+        let density = ParkDensity(rawValue: preference) ?? .standard
+        return CGFloat(density.adjustment(accessibility: type >= .xxLarge))
+    }
+    var gap: CGFloat { ParkGap.s + delta }
+    var inset: CGFloat { ParkGap.m + delta }
+    var section: CGFloat { ParkGap.xl + 2 * delta }
+    var row: CGFloat { max(44, 48 + 2 * delta) }
+}
+
+struct ParkListMetrics: ViewModifier {
+    private var metrics = ParkMetrics()
+    @ViewBuilder func body(content: Content) -> some View {
+        #if os(iOS)
+        let list = content.listStyle(.insetGrouped)
+            .environment(\.defaultMinListRowHeight, metrics.row)
+        if #available(iOS 17, *) {
+            list.listSectionSpacing(metrics.section)
+        } else { list }
+        #else
+        content
+        #endif
+    }
+}
+
+struct ParkLoading: View {
+    var fullPage = false
+    var body: some View {
+        ProgressView()
+            .frame(maxWidth: .infinity, minHeight: 52, maxHeight: fullPage ? .infinity : nil,
+                   alignment: .center)
+            .listRowBackground(Color.clear)
+    }
+}
+
+struct ParkActionStyle: ButtonStyle {
+    enum Kind { case primary, secondary, quiet, destructive }
+    let kind: Kind
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var metrics = ParkMetrics()
+    func makeBody(configuration: Configuration) -> some View {
+        let tint: Color = kind == .destructive ? .red : .accentColor
+        let primary = kind == .primary
+        return configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundColor(primary ? .white : (kind == .quiet ? .secondary : tint))
+            .padding(.horizontal, metrics.inset)
+            .frame(minWidth: 44, minHeight: metrics.row)
+            .background(primary ? tint : tint.opacity(kind == .quiet ? 0 : 0.11),
+                        in: RoundedRectangle(cornerRadius: ParkRadii.small))
+            .overlay(RoundedRectangle(cornerRadius: ParkRadii.small)
+                .stroke(tint.opacity(contrast == .increased ? 0.75 : 0)))
+            .contentShape(Rectangle())
+            .opacity(enabled ? (configuration.isPressed ? 0.6 : 1) : 0.45)
+    }
+}
+
 enum ParkRadii {
     static let tiny: CGFloat = 6
     static let small: CGFloat = 10
@@ -650,7 +711,7 @@ enum ParkAspect {
                 Capsule()
                     .fill(selected ? Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.14) : ParkPalette.surfaceHigh(scheme))
             )
-            .contentShape(Capsule())
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
@@ -987,6 +1048,7 @@ enum ParkWorkMetadata {
 }
 
 @MainActor struct ParkWorkCard: View {
+    private var metrics = ParkMetrics()
     let session: ProgressSession
     let library: SourceLibrary
     let site: InstalledSite
@@ -1014,7 +1076,7 @@ enum ParkWorkMetadata {
 
     var body: some View {
         Button(action: onOpen) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: metrics.gap) {
                 ParkCoverImage(
                     session: session,
                     source: site.key,
