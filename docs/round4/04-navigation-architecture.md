@@ -1,22 +1,26 @@
 # 导航注册与恢复
 
-【已源码确认】ParkApp.swift:514 group 是整型绑定，536 openNotification 处理订阅，709 compact 使用 iOS 16 NavigationStack 和 TabView，778 section 以数字分派。LibraryDestination、ParkDrill、parkPanel 和章节返回共用状态。ParkStyle.ShortcutLayout 只管首页。未在 clients/apple 找到 onOpenURL 或 CFBundleURLTypes 注册，未证实下载通知可深链，不能把订阅通知当下载通知。
-【建议设计】抽取原 section 为命名根，旧数字 0/1/2/3 映射 home/library/downloads/me，禁止按新下标解释。窗口级注册表如下，标题复用本地化键，新键同步八语言。全部可隐藏替换，除受限页外均可启动。
+4A 基线用整数 group 控制四入口、订阅和详情。4B 的 ParkCore/RootNavigation.swift 注册 RootID、标题、图标、隐私策略与 RootLayout。ParkApp.swift 的 section、alternate 和 stack 按身份构建页面，侧栏、快捷入口、macOS 命令与订阅通知共用业务 ID。未新增 URL 或下载通知深链。
 
 |ID 与标题|图标|目标与恢复|无痕|
 |---|---|---|---|
 |home 首页|house|原首页，栏目键|过滤个人栏|
 |discover 发现|safari|新探索根，分区键|公共候选|
-|library 资源库|books.vertical|原收藏，分类键|遮盖敏感内容|
+|library 资源库|books.vertical|原收藏，分类键|隐藏个人快捷项|
 |downloads 下载|arrow.down.circle|队列，状态|不显示失败历史|
-|me 我的|person|原设置入口|允许|
+|me 我的|person.crop.circle|原设置入口|允许|
 |search 搜索|magnifyingglass|聚合页，内存路径|不记词|
-|sites 全部站点|globe|目录，站点键|隐藏收藏|
+|sites 全部站点|globe|目录，站点键|沿用站点隐私规则|
 |siteRank 网站排行|chart.bar|个人榜，周期|隐藏|
 |charts 作品排行|list.number|ChartPage，榜键|允许|
 |browser 浏览器|network|空白入口，不存 URL|临时分区|
 |history 历史|clock|HistoryShelf|隐藏|
 |later 稍后看|bookmark|LaterShelf|隐藏|
 
-按表前五项默认顺序。版本化 defaults 保存 3–5 个唯一 ID、启动 ID。非法配置保留旧值并显示默认，可恢复默认。按 ID 维持选中项，无效启动回退首个允许项，再回首页。隐私页临时替换为空缺公共项，不覆盖用户配置。每根工具栏固定全部功能和设置，隐藏我的也能改布局。
-每场景各根保留有界路径和稳定锚点，重排不重建页面。iOS 15 复用 ParkDrill，iPad 和 macOS 保留侧栏与双栏。通知和后续 URL 先验证来源、年龄与锁，再按场景排队，隐藏目标走临时详情。播放全屏及 Sheet 先关闭再恢复来源栈。切隐私或锁定清理敏感路径与缓存，不序列化搜索词。
+前五项为默认顺序。所有可见 ID 可指定为新窗口启动页。全局 park.roots.v1 只含版本、3–5 个不重复 ID 与启动 ID。读取损坏、未知版本、重复或失效配置时显示标准布局，不写回。编辑、取消、确认重置均在副本上执行，完成时保存并读回校验。失败保留草稿。全部功能目录独立于可见布局，顶部保留底部导航与应用设置。
+
+窗口优先恢复 park.root.selection.v1。缺失才读取旧 park.section，0/1/2/3 对应 home/library/downloads/me，旧值保留。无有效选择时依次尝试允许的启动页和首个可用项。后台恢复沿用本窗口选择。重排保持业务 ID，删除入口清理其路由。无痕只在内存替换个人榜、历史和稍后看，退出时避免自动展示受限根。切换无痕清除路由、选中、历史弹窗、预览和筛选词。
+
+每个 LibraryWindow 独立管理 routes 和 anchors，每根最多一个外层详情与阅读锚点，子页面继续使用原 ParkDrill 和局部状态。iOS 16+ 各根独立 NavigationStack，iOS 15 用堆栈式 NavigationView，宽屏保留侧栏、分段和双栏。切根时退出章节，隐藏入口通过目录临时栈打开，关闭后释放。搜索词、网址、阅读路径与滚动状态不进入布局配置，视图释放后不承诺精确恢复滚动位置。
+
+订阅通知按窗口标识消费，检查活跃、成年确认、引导、锁、遮挡和无痕状态。资源库隐藏或已有详情时在临时弹窗打开，保留原选中页。其他情形切换到资源库。见[测试证据与限制](4b-navigation-acceptance.md)。

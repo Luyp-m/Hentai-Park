@@ -49,3 +49,7 @@ dev 为主力分支，独立包 95 覆盖 94，真机启动受锁屏限制。正
 ## 第四轮 4A · 2026-12-17
 
 [调研与任务入口](round4/README.md) 已提交复核，4B–4H 共 24 项尚未开发。Build 95 启动、U04、正式覆盖、真实导航与性能验收继续保留。
+
+## 第四轮 4B · 2026-12-17
+
+[导航验收与人工清单](round4/4b-navigation-acceptance.md) · [26 项依赖矩阵](round4/11-development-roadmap.md)。B01 规则 PASS，B02、B03 已实现，端到端验收 PARTIAL，B04 PARTIAL。Rust 58、JS 15、XCTest 30 通过。独立 Release 96 覆盖 95，真机启动并确认进程。正式包 90 未动。U04 仍 BLOCKED。H02 仅前置 H03B，4C 等待本人及总控复核。
