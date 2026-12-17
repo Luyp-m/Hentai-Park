@@ -1,0 +1,18 @@
+# 第四轮 4A 调研
+
+【已源码确认】基准 8260f726。01–09 对应 A01–A09，10–12 对应 A10。4A 只交付审计与方案，待复核后方可进入 4B。
+
+- [01 工程基线与遗留](01-engineering-baseline.md)
+- [02 插件审计](02-plugin-capability-audit.md)
+- [03 候选站点](03-site-expansion-audit.md)
+- [04 导航注册与恢复](04-navigation-architecture.md)
+- [05 统一作品与数据边界](05-unified-work-architecture.md)
+- [06 多来源关联与选择](06-multi-source-design.md)
+- [07 资源库](07-library-rating-tags.md)
+- [08 本地导入](08-local-media-import.md)
+- [09 搜索、发现与本地推荐](09-search-discovery-recommendation.md)
+- [10 总体方案](10-architecture-proposal.md)
+- [11 依赖与实施](11-development-roadmap.md)
+- [12 风险与决策](12-risk-and-decision-register.md)
+
+【已离线测试确认】[102 项能力矩阵](plugin-capability-matrix.csv)。本地 test/a4.cjs 提取注册函数，test/a4-coverage.tsv 为不公开的无序域名复核表。网站统计 JS 15 项通过。没有执行线上验证、安装或正式迁移。
