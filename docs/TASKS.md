@@ -53,3 +53,7 @@ dev 为主力分支，独立包 95 覆盖 94，真机启动受锁屏限制。正
 ## 第四轮 4B · 2026-12-17
 
 [导航验收与人工清单](round4/4b-navigation-acceptance.md) · [26 项依赖矩阵](round4/11-development-roadmap.md)。B01 规则 PASS，B02、B03 已实现，端到端验收 PARTIAL，B04 PARTIAL。Rust 58、JS 15、XCTest 30 通过。独立 Release 96 覆盖 95，真机启动并确认进程。正式包 90 未动。U04 仍 BLOCKED。H02 仅前置 H03B，4C 等待本人及总控复核。
+
+## 2026-12-17 · 4B.1 Apple 界面与导航
+
+[交付及本人操作清单](round4/4b1-acceptance.md) · [B101–B115 逐项矩阵](round4/4b1-regression-matrix.md)。B101、B102、B106 在定义范围 PASS，其他 12 项 PARTIAL。独立 0.17.2 (97) 从 96 覆盖安装并启动，正式 0.16.1 (90) 未改。V17 在本次三维审查中补验通过。SK20 首份样本，待累计。保留 B02–B04 PARTIAL、U04 BLOCKED。停在 4B.1 等待本人及总控复核，未启动 4C。
