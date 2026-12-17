@@ -803,7 +803,7 @@ enum DownloadTileAction: Equatable {
                         }
                     }
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 10)], spacing: 10) {
+                HStack(spacing: ParkGap.s) {
                     if !searching && options.term.isEmpty { action("搜索") { searching = true } }
                     action(options.grid ? "切换为列表" : "切换为网格") {
                         let next = !options.grid
@@ -860,11 +860,11 @@ enum DownloadTileAction: Equatable {
         return Button(action: perform) {
             HStack(spacing: 7) {
                 if let icon = icons[key] { Image(systemName: icon).accessibilityHidden(true) }
-                Text(tr(key)).font(.subheadline.weight(.medium))
-            }.padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 44)
-                .background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 13))
-                .contentShape(Rectangle())
-        }.buttonStyle(.borderless)
+                if key != "切换为列表" && key != "切换为网格" {
+                    Text(tr(key)).multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
+                }
+            }.frame(maxWidth: key == "切换为列表" || key == "切换为网格" ? nil : .infinity)
+        }.buttonStyle(ParkActionStyle(kind:.secondary)).accessibilityLabel(tr(key))
     }
 
     private var filterPanel: some View {

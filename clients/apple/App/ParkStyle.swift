@@ -77,6 +77,9 @@ struct ParkLink: View {
 
 struct DiscoveryActions: View {
     @AppStorage("park.shortcuts.v1") private var shortcutData=Data()
+    @ScaledMetric(relativeTo: .caption) private var shortcutWidth: CGFloat = 60
+    @State private var available: CGFloat = 0
+    private var metrics = ParkMetrics()
     let tr: (String) -> String
     let search: () -> Void
     let history: (() -> Void)?
@@ -98,8 +101,16 @@ struct DiscoveryActions: View {
                     .overlay(Capsule().stroke(Color.secondary.opacity(0.15)))
             }
             let layout = ShortcutLayout.read(shortcutData)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .top), count: size.isAccessibilitySize ? 2 : layout.columns), spacing: 14) {
-                ForEach(layout.order.filter { !layout.hidden.contains($0) },id:\.self) { key in
+            let visible = layout.order.filter {
+                !layout.hidden.contains($0) && ($0 != "浏览历史" || history != nil) && ($0 != "网站排行" || board != nil)
+            }
+            let longest = visible.map { tr($0).count }.max() ?? 0
+            let width = shortcutWidth * (longest > 8 ? 1.35 : 1)
+            let capacity = available > 0 ? Int((available + ParkGap.xs) / (width + ParkGap.xs)) : 5
+            let count = layout.gridCount(items: visible.count, capacity: size.isAccessibilitySize ? min(2, capacity) : capacity)
+            if !visible.isEmpty {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: ParkGap.xs, alignment: .top), count: count), spacing: metrics.inset) {
+                ForEach(visible,id:\.self) { key in
                     switch key {
                     case "浏览历史": if let history { shortcut(key, "clock.arrow.circlepath", .indigo, history) }
                     case "作品排行": shortcut(key, "chart.bar.fill", .orange, charts)
@@ -109,7 +120,11 @@ struct DiscoveryActions: View {
                     }
                 }
             }
-        }.buttonStyle(.plain).padding(.bottom, 5)
+            }
+        }.background(GeometryReader { proxy in
+            Color.clear.onAppear { available = proxy.size.width }
+                .onChange(of: proxy.size.width) { available = $0 }
+        }).buttonStyle(.plain).padding(.vertical, metrics.gap)
             .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).parkHideSeparator()
     }
 
@@ -119,7 +134,7 @@ struct DiscoveryActions: View {
                 Image(systemName: symbol).font(.title3.weight(.semibold)).foregroundColor(tone)
                     .frame(minWidth: 48, minHeight: 48)
                     .background(tone.opacity(0.13), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                Text(tr(key)).font(.caption.weight(.medium)).multilineTextAlignment(.center)
+                Text(tr(key)).font(.caption.weight(.medium)).multilineTextAlignment(.center).fixedSize(horizontal:false, vertical:true)
             }.frame(maxWidth: .infinity).contentShape(Rectangle())
         }
     }
@@ -724,10 +739,8 @@ struct ParkEmpty: View {
     let title: String
     var symbol = "magnifyingglass"
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: symbol).font(.largeTitle).foregroundColor(.secondary).accessibilityHidden(true)
-            Text(title).font(.body.weight(.medium)).foregroundColor(.secondary).multilineTextAlignment(.center)
-        }.frame(maxWidth: .infinity, minHeight: 140).padding(.horizontal).listRowBackground(Color.clear)
+        ParkEmptyState(icon: symbol, title: title)
+            .listRowBackground(Color.clear)
     }
 }
 
@@ -1216,11 +1229,11 @@ private struct LaterTrash:View {
     var body:some View {
         VStack(spacing:0) {
             HStack {
-                Button(tr("取消"),action:close)
+                Button(tr("取消"),action:close).buttonStyle(ParkActionStyle(kind:.quiet))
                 Spacer()
                 Text(tr("底部导航")).font(.headline)
                 Spacer()
-                Button(tr("完成"),action:save).disabled(!draft.valid)
+                Button(tr("完成"),action:save).buttonStyle(ParkActionStyle(kind:.primary)).disabled(!draft.valid)
                     .accessibilityIdentifier("root-save")
             }.padding()
             List {
@@ -1255,13 +1268,13 @@ private struct LaterTrash:View {
                     Section(header:Text(tr("全部功能"))) {
                         ForEach(remaining) { root in
                             Button { draft.add(root) } label: {
-                                Label(tr(root.label.title),systemImage:"plus.circle")
+                                Label(tr(root.label.title),systemImage:"plus.circle").frame(minHeight:44)
                             }
                         }
                     }
                 }
                 Section {
-                    Button(tr("恢复默认"),role:.destructive) { confirming=true }
+                    Button(role:.destructive) { confirming=true } label: { Label(tr("恢复默认"),systemImage:"arrow.counterclockwise") }
                         .confirmationDialog(tr("恢复默认")+" · "+tr("底部导航"),isPresented:$confirming,titleVisibility:.visible) {
                             Button(tr("恢复默认"),role:.destructive) { draft = .standard }
                             Button(tr("取消"),role:.cancel) {}

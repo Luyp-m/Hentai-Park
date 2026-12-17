@@ -1603,8 +1603,9 @@ struct TransferReadout: View {
         if reading { ProgressView() }
         else if failed { Text(tr("重试")) }
         else if let bytes { Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) }
-        Image(systemName: "arrow.clockwise").foregroundColor(.accentColor)
-      }.font(.subheadline).frame(minHeight: 40)
+        if !reading { Image(systemName: "arrow.clockwise").foregroundColor(.accentColor).accessibilityHidden(true) }
+      }.font(.subheadline).monospacedDigit().frame(minHeight: 44).contentShape(Rectangle())
+       .accessibilityHint(tr("刷新"))
     }.buttonStyle(.plain).disabled(reading).task(id: refresh) {
       reading = true
       defer { reading = false }

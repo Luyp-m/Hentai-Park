@@ -901,10 +901,17 @@ private enum LibraryDestination {
     }
 
     private var layoutButton: some View {
-        Button { editingLayout=true } label: {
-            Label(access.tr("底部导航"),systemImage:"rectangle.bottomthird.inset.filled")
-                .frame(minHeight:44)
+        ParkLink(title:access.tr("底部导航"),symbol:"rectangle.bottomthird.inset.filled",tone:.indigo) {
+            editingLayout=true
         }.accessibilityIdentifier("root-editor")
+    }
+
+    private func directoryGroup(_ ids:[RootID], tone:Color) -> some View {
+        Section {
+            ForEach(ids.filter { availableRoots.contains($0) }) { root in
+                ParkLink(title:access.tr(root.label.title),symbol:root.label.icon,tone:tone) { visit(root) }
+            }
+        }
     }
 
     @ViewBuilder private var directory: some View {
@@ -917,16 +924,12 @@ private enum LibraryDestination {
                 List {
                     Section {
                         layoutButton
-                        Button { panel=nil; destination = .settings } label: {
-                            Label(access.tr("应用设置"),systemImage:"gearshape")
+                        ParkLink(title:access.tr("应用设置"),symbol:"gearshape.fill",tone:.gray) {
+                            panel=nil; destination = .settings
                         }
                     }
-                    ForEach(availableRoots) { root in
-                        Button { visit(root) } label: {
-                            Label(access.tr(root.label.title),systemImage:root.label.icon)
-                                .frame(minHeight:38)
-                        }
-                    }
+                    directoryGroup([.home,.discover,.search,.sites,.charts,.siteRank,.browser], tone:.blue)
+                    directoryGroup([.library,.downloads,.later,.history,.me], tone:.teal)
                 }.parkList()
             }
         }.parkSheet().parkPanel(isPresented:editorPresentation(inDirectory:true)) { layoutEditor }
@@ -1006,8 +1009,7 @@ private enum LibraryDestination {
             }.parkList()
         } else if model.failed {
             heading(index).padding(.horizontal)
-            Text(access.tr("加载失败"))
-            Button(access.tr("重试")) { retry += 1 }
+            ParkEmptyState(icon:"exclamationmark.triangle",title:access.tr("加载失败"),actionTitle:access.tr("重试"),action:{ retry += 1 })
         } else if !RootLayout.standard.roots.contains(index), let session=model.session {
             alternate(index,session:session)
         } else if let rows = model.works {
@@ -1113,7 +1115,13 @@ private enum LibraryDestination {
                         GameQueueRows(session:session,media:downloadSelection.kind,status:downloadSelection.status,offlineOnly:downloadSelection.offlineOnly,
                                       query:downloadSelection.query,bySize:downloadSelection.bySize,
                                       showEmpty:filtered.isEmpty && damaged.isEmpty,tr:access.tr)
-                    } else if filtered.isEmpty && damaged.isEmpty { Text(access.tr(index == .home ? "没有继续阅读的作品" : index == .library ? "还没有收藏" : "没有下载任务")) }
+                    } else if filtered.isEmpty && damaged.isEmpty {
+                        if index == .library {
+                            ParkEmpty(title:access.tr(rows.contains(where: \.favorite) ? "没有匹配的记录" : "还没有收藏"),symbol:"books.vertical")
+                        } else if index == .home {
+                            Text(access.tr("没有继续阅读的作品")).font(.subheadline).foregroundColor(.secondary)
+                        } else { ParkEmpty(title:access.tr("没有下载任务"),symbol:"arrow.down.circle") }
+                    }
                     if index == .library, let session = model.session {
                         ShelfWorkGrid(options: shelf, works: filtered, session: session, tr: access.tr,
                             details: showDetails, open: open)

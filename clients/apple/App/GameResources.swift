@@ -217,9 +217,9 @@ import UIKit
   private struct Refresh: Equatable { let revision,retry:Int; let active:Bool }
   var body: some View {
     Section {
-      if records == nil && !failed { ProgressView() }
+      if records == nil && !failed { ParkLoading() }
       ForEach(visible) { row in GameDownloadRow(session:session,row:row,tr:tr) }
-      if showEmpty && records != nil && visible.isEmpty && !failed { ParkEmpty(title:tr(query.isEmpty ? "没有下载任务" : "没有匹配的记录"),symbol:"arrow.down.circle") }
+      if showEmpty && records != nil && visible.isEmpty && !failed { ParkEmpty(title:tr(query.isEmpty && media == nil && status == nil && !offlineOnly ? "没有下载任务" : "没有匹配的记录"),symbol:"arrow.down.circle") }
       if failed {
         Text(tr("加载失败")); Button(tr("重试")) { retry += 1 }
       }
