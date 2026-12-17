@@ -439,15 +439,23 @@ enum ParkAspect {
     private let cache: NSCache<NSString, Box> = {
         let store = NSCache<NSString, Box>()
         store.countLimit = 180
+        store.totalCostLimit = 48 * 1024 * 1024
         return store
     }()
+
+    private(set) var generation = UUID()
+    func reset() {
+        generation = UUID()
+        cache.removeAllObjects()
+    }
 
     func image(source: String, address: String) -> CGImage? {
         cache.object(forKey: (source + "|" + address) as NSString)?.image
     }
 
     func store(_ image: CGImage, source: String, address: String) {
-        cache.setObject(Box(image), forKey: (source + "|" + address) as NSString)
+        cache.setObject(Box(image), forKey: (source + "|" + address) as NSString,
+                        cost: image.bytesPerRow * image.height)
     }
 }
 
@@ -588,10 +596,13 @@ enum ParkAspect {
                 pixels = nil
                 guard let library = InstalledSources.library else { return }
                 do {
+                    let generation = ParkCoverCache.shared.generation
                     let asset = try await session.siteImage(library, site: source, address: address)
                     let decoded = try await decodedPage(asset, maxSize: maxDecodeSize)
                     try Task.checkCancellation()
-                    ParkCoverCache.shared.store(decoded, source: source, address: address)
+                    if generation == ParkCoverCache.shared.generation {
+                        ParkCoverCache.shared.store(decoded, source: source, address: address)
+                    }
                     pixels = decoded
                 } catch { }
             }

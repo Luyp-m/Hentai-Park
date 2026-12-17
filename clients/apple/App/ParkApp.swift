@@ -680,6 +680,7 @@ private enum LibraryDestination {
             deferPersonal = !restricted && group.personal
             downloads.updatePrivacy(access.privacy?.incognito != false)
             previews.reset(); previews.forgetUpdates(); siteDisplayOrder.clear()
+            ParkCoverCache.shared.reset()
             routes.removeAll(); anchors.removeAll(); pagePositions.removeAll(); suspendedMedia.removeAll()
             historyReader=nil; presentedHistory=nil; historyNovelAnchor=nil
             panel=nil; trail=DirectoryTrail(); editingLayout=false; boardOpen=false; showingComicExports=false
@@ -688,7 +689,9 @@ private enum LibraryDestination {
             sceneRoot=group.rawValue
         }
         #if os(iOS)
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in previews.reset() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            previews.reset(); ParkCoverCache.shared.reset()
+        }
         #endif
         .onChange(of: access.privacy?.blurCovers) { _ in previews.reset() }
         .onChange(of: access.privacy?.proxy) { _ in previews.reset(); siteDisplayOrder.clear() }
@@ -865,7 +868,10 @@ private enum LibraryDestination {
     }
 
     @ViewBuilder private func stack(_ root:RootID) -> some View {
-        let presented = Binding(get:{ routes[root] != nil },set:{ if !$0 { pop(root) } })
+        // Read state while building each tab. A closure-only read in the binding
+        // can leave an existing NavigationStack unaware of a route insertion.
+        let current = routes[root]
+        let presented = Binding(get:{ current != nil },set:{ if !$0 { pop(root) } })
         #if os(iOS)
         if #available(iOS 16, *) {
             NavigationStack {
@@ -875,14 +881,14 @@ private enum LibraryDestination {
                         if case .chapter(let key)? = routes[root] {
                             let video = model.works?.contains { $0.source==key.source && $0.workId==key.workId && $0.media=="video" } == true
                             detail(showBack:video,root:root)
-                                .navigationTitle(pageTitle(routes[root]))
+                                .navigationTitle(pageTitle(current))
                                 .navigationBarTitleDisplayMode(.inline)
                                 .toolbar(video ? .hidden : .visible,for:.navigationBar)
                                 .toolbar(.hidden,for:.tabBar)
                         } else {
                             detail(showBack:true,root:root)
                                 .environment(\.parkStack,true)
-                                .navigationTitle(pageTitle(routes[root]))
+                                .navigationTitle(pageTitle(current))
                                 .navigationBarTitleDisplayMode(.inline)
                                 .toolbar(.visible,for:.navigationBar)
                         }
